@@ -1,5 +1,5 @@
 /* ══════════════════════════════════════════════════════════════════
-   신구약 성경읽기 v1.3.0 — style.css
+   신구약 성경읽기 v1.3.1 — style.css
    라이트 / 세피아 / 다크 테마 · 모바일 세로 화면 우선
    ══════════════════════════════════════════════════════════════════ */
 
@@ -612,6 +612,26 @@ body.tts-active .as-fab, body.autoscroll-active .as-fab { display: none !importa
 .as-speed-val { min-width: 38px; text-align: center; font-size: 12px; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
 body.autoscroll-active .reader-scroll { padding-bottom: calc(var(--nav-h) + 84px + env(safe-area-inset-bottom)); }
 body.tts-active .toast, body.autoscroll-active .toast { bottom: calc(var(--nav-h) + 86px + env(safe-area-inset-bottom)); }
+
+/* ── 이어 듣기 · 처음부터(1절) 버튼 (v1.3.1) ─────────────────────── */
+.tts-restart {
+  height: 34px; padding: 0 9px 0 6px; border-radius: 99px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font-family: inherit; font-weight: 800; font-size: 11.5px;
+  display: inline-flex; align-items: center; gap: 2px; cursor: pointer; flex: 0 0 auto; white-space: nowrap;
+}
+.tts-restart .ico { width: 14px; height: 14px; }
+.tts-restart:active { background: var(--surface-2); }
+
+/* 좁은 휴대폰 화면(390px)에서 듣기 바 버튼이 넘치지 않게 조금씩 줄인다 */
+@media (max-width: 420px) {
+  .tts-bar { gap: 6px; padding-left: 10px; padding-right: 10px; }
+  .tts-ctrls { gap: 4px; }
+  .tts-btn { width: 40px; height: 40px; }
+  .tts-btn .ico { width: 19px; height: 19px; }
+  .tts-restart { height: 32px; padding: 0 7px 0 5px; font-size: 11px; }
+  .tts-rate-step { width: 22px; height: 30px; }
+  .tts-rate-ctl .tts-rate { height: 30px; min-width: 40px; padding: 0 2px; }
+}
 
 /* ── 넓은 화면 ────────────────────────────────────────────────────── */
 @media (min-width: 640px) {
