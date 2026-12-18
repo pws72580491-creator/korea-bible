@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.vercel.korea_bible.twa",
+      "sha256_cert_fingerprints": [
+        "63:B2:60:CA:22:52:D9:5F:CB:09:58:D6:8B:B0:67:A2:B8:2F:0C:C2:70:26:3A:C9:12:3F:48:A8:5D:15:20:F2"
+      ]
+    }
+  }
+]
