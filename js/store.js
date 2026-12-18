@@ -36,7 +36,7 @@
     try { if (ls) ls.removeItem(key); else delete mem[key]; } catch (e) {}
   }
 
-  // ── IndexedDB (내 성경 번역본 + Google AI 음성 캐시) ─────────────────
+  // ── IndexedDB (내 성경 번역본 + AI 음성 캐시) ─────────────────
   // v1.2.0: 버전 1 → 2 업그레이드 — 기존 'bibles' 저장소는 그대로 두고
   //         'tts_audio'(Google Cloud TTS 합성 MP3 캐시) 저장소를 새로 만든다.
   var DB_NAME = 'korea-bible-db';
@@ -110,8 +110,9 @@
     });
   }
 
-  // ── Google AI 음성 캐시 (tts_audio store, LRU 최근 300절) ─────────────
-  // 레코드: { key: 'g|책:장:절|목소리|배속', blob: Blob, ts: 사용시각, text?, voice?, rate? }
+  // ── AI 음성 캐시 (tts_audio store, LRU 최근 300절) ─────────────
+  // v1.3.0: 무료 AI 음성('e|…')과 Google Cloud AI 음성('g|…')이 같은 저장소를 나눠 쓴다.
+  // 레코드: { key: 'e|책:장:절|목소리|배속' 또는 'g|책:장:절|목소리|배속', blob: Blob, ts: 사용시각, text?, voice?, rate? }
   function ttsGet(key) {
     if (!key) return Promise.resolve(null);
     return tx('readonly', function (store) {
@@ -183,7 +184,7 @@
     getBible: getBible,
     deleteBible: deleteBible,
     listBibleIds: listBibleIds,
-    // Google AI 음성 캐시 (IndexedDB korea-bible-db > tts_audio)
+    // AI 음성 캐시 (IndexedDB korea-bible-db > tts_audio)
     DB_NAME: DB_NAME,
     DB_VER: DB_VER,
     TTS_STORE: TTS_STORE,
