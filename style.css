@@ -1,5 +1,5 @@
 /* ══════════════════════════════════════════════════════════════════
-   신구약 성경읽기 v1.2.0 — style.css
+   신구약 성경읽기 v1.3.0 — style.css
    라이트 / 세피아 / 다크 테마 · 모바일 세로 화면 우선
    ══════════════════════════════════════════════════════════════════ */
 
@@ -558,10 +558,14 @@ html[data-theme="dark"] .import-result.err { background: #4a1f1a; color: #ffb4a8
 }
 .voice-preview-btn .ico { width: 13px; height: 13px; }
 
-/* ── Google Cloud AI 음성 설정 (v1.2.0) ─────────────────────────── */
+/* ── Google Cloud AI 음성 설정 (v1.2.0) · 무료 AI 음성 (v1.3.0) ───── */
 #st-engine { display: flex; margin-bottom: 2px; }
-#st-engine button { flex: 1 1 0; padding: 0 6px; font-size: 12.5px; white-space: nowrap; }
-#st-google-box[hidden], #st-device-box[hidden] { display: none; }
+#st-engine button { flex: 1 1 0; padding: 0 4px; font-size: 12px; letter-spacing: -0.2px; white-space: nowrap; }
+#st-google-box[hidden], #st-device-box[hidden], #st-edge-box[hidden] { display: none; }
+.free-badge {
+  display: inline-block; margin-left: 4px; padding: 1px 6px; border-radius: 99px;
+  background: rgba(31, 59, 143, .1); color: var(--accent); font-size: 10.5px; font-weight: 800; vertical-align: 1px;
+}
 .key-row { display: flex; gap: 8px; align-items: center; }
 .key-row input {
   flex: 1; min-width: 0; height: 40px; border-radius: 10px; border: 1px solid var(--border);

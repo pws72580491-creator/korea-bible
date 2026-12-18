@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="개역한글 66권 전체와 통독표, 소리 듣기, 형광펜·북마크·메모, 내 성경 파일 불러오기를 담은 오프라인 성경 읽기 앱">
   <meta name="theme-color" id="meta-theme" content="#fbfaf7">
-  <meta name="app-version" content="1.2.0">
+  <meta name="app-version" content="1.3.0">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -308,9 +308,29 @@
       <div class="st-label voice-label">음성 엔진</div>
       <div class="seg small" id="st-engine" role="group" aria-label="음성 엔진">
         <button type="button" data-engine="device" class="active">기기 내장 음성</button>
+        <button type="button" data-engine="edge">무료 AI 음성</button>
         <button type="button" data-engine="google">Google Cloud AI 음성</button>
       </div>
-      <p class="hint" id="st-engine-hint">기기 내장 음성은 인터넷 없이도 동작합니다. Google Cloud AI 음성은 더 자연스러운 목소리(Neural2 · WaveNet)로 읽으며 인터넷 연결과 Google Cloud API 키가 필요합니다.</p>
+      <p class="hint" id="st-engine-hint">기기 내장 음성은 인터넷 없이도 동작합니다. 무료 AI 음성은 카드 등록·API 키 없이 바로 쓰는 한국어 Neural 낭독(인터넷 필요), Google Cloud AI 음성은 Google Cloud API 키가 필요한 Neural2 · WaveNet 목소리입니다.</p>
+
+      <!-- 무료 AI 음성 설정 (v1.3.0) -->
+      <div id="st-edge-box" hidden>
+        <div class="st-label voice-label">한국어 AI 목소리 <span class="free-badge">무료 · API 키 불필요</span></div>
+        <div class="voice-row">
+          <select id="st-edge-voice" aria-label="무료 AI 음성 목소리"></select>
+          <button class="secondary-btn small voice-preview-btn" id="st-edge-preview" type="button">
+            <svg class="ico"><use href="#i-play"/></svg> 미리 듣기
+          </button>
+        </div>
+        <p class="hint" id="st-edge-hint">무료 AI 음성은 카드·가입·API 키 없이 바로 들을 수 있는 한국어 Neural 목소리입니다(인터넷 필요). 미리 듣기로 목소리를 확인한 뒤 본문 듣기를 시작하세요.</p>
+        <div class="cache-row">
+          <span class="cache-count" id="st-edge-cache-count">캐시된 절 0개</span>
+          <button class="secondary-btn small" id="st-edge-cache-clear" type="button">
+            <svg class="ico"><use href="#i-trash"/></svg> AI 음성 캐시 비우기
+          </button>
+        </div>
+        <p class="hint" id="st-edge-cache-hint">합성한 음성은 이 기기에 저장되어(최근 300절까지 보관) 같은 절을 같은 목소리·배속으로 다시 들을 때 서버를 다시 부르지 않습니다.</p>
+      </div>
 
       <!-- Google Cloud TTS 설정 (v1.2.0) -->
       <div id="st-google-box" hidden>
@@ -386,7 +406,7 @@
     <div class="st-group about">
       <div class="st-label">정보</div>
       <p class="hint">
-        <b>신구약 성경읽기 <span id="app-version">v1.2.0</span></b><br>
+        <b>신구약 성경읽기 <span id="app-version">v1.3.0</span></b><br>
         본문: 성경전서 개역한글판 (대한성서공회, 1961) — 저작재산권 보호기간 만료(Public Domain). 본문은 임의로 변경하지 않았습니다.<br>
         데이터 출처: github.com/crizin/bible-db (holybible.or.kr 수집분)
       </p>
