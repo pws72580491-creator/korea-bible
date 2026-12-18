@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="개역한글 66권 전체와 통독표, 소리 듣기, 형광펜·북마크·메모, 내 성경 파일 불러오기를 담은 오프라인 성경 읽기 앱">
   <meta name="theme-color" id="meta-theme" content="#fbfaf7">
-  <meta name="app-version" content="1.1.0">
+  <meta name="app-version" content="1.2.0">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -305,16 +305,50 @@
           <option value="2">2.0x</option>
         </select>
       </div>
-      <div class="st-label voice-label">음성(목소리) 선택</div>
-      <div class="voice-row">
-        <select id="st-voice" aria-label="음성(목소리) 선택">
-          <option value="">자동 선택 (기기 기본 한국어 음성)</option>
-        </select>
-        <button class="secondary-btn small voice-preview-btn" id="st-voice-preview" type="button">
-          <svg class="ico"><use href="#i-play"/></svg> 미리 듣기
-        </button>
+      <div class="st-label voice-label">음성 엔진</div>
+      <div class="seg small" id="st-engine" role="group" aria-label="음성 엔진">
+        <button type="button" data-engine="device" class="active">기기 내장 음성</button>
+        <button type="button" data-engine="google">Google Cloud AI 음성</button>
       </div>
-      <p class="hint" id="st-voice-hint">기기에 설치된 한국어 음성 목록을 불러오는 중…</p>
+      <p class="hint" id="st-engine-hint">기기 내장 음성은 인터넷 없이도 동작합니다. Google Cloud AI 음성은 더 자연스러운 목소리(Neural2 · WaveNet)로 읽으며 인터넷 연결과 Google Cloud API 키가 필요합니다.</p>
+
+      <!-- Google Cloud TTS 설정 (v1.2.0) -->
+      <div id="st-google-box" hidden>
+        <div class="st-label voice-label">Google Cloud API 키</div>
+        <div class="key-row">
+          <input id="st-google-key" type="password" placeholder="Google Cloud API 키 (AIza…)" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Google Cloud API 키">
+          <button class="secondary-btn small key-toggle-btn" id="st-google-key-toggle" type="button" aria-label="API 키 보기" aria-pressed="false">보기</button>
+        </div>
+        <p class="hint" id="st-google-key-hint">입력한 키는 <b>이 기기(localStorage)에만</b> 저장되며, Google Cloud Text-to-Speech API 호출 외에는 어디로도 전송되지 않습니다.</p>
+        <div class="st-label voice-label">한국어 AI 목소리</div>
+        <div class="voice-row">
+          <select id="st-google-voice" aria-label="한국어 AI 목소리"></select>
+          <button class="secondary-btn small voice-preview-btn" id="st-google-preview" type="button">
+            <svg class="ico"><use href="#i-play"/></svg> 미리 듣기
+          </button>
+        </div>
+        <p class="hint" id="st-google-hint">미리 듣기로 목소리를 확인한 뒤 본문 듣기를 시작하세요. Google Cloud 무료 할당량(월 100만 자)을 아끼기 위해 합성한 음성은 이 기기에 캐시됩니다.</p>
+        <div class="cache-row">
+          <span class="cache-count" id="st-google-cache-count">캐시된 절 0개</span>
+          <button class="secondary-btn small" id="st-google-cache-clear" type="button">
+            <svg class="ico"><use href="#i-trash"/></svg> AI 음성 캐시 비우기
+          </button>
+        </div>
+        <p class="hint" id="st-google-cache-hint">같은 절을 같은 목소리·배속으로 다시 들으면 API를 다시 호출하지 않고 저장해 둔 음성을 재생합니다(최근 300절까지 보관).</p>
+      </div>
+
+      <div id="st-device-box">
+        <div class="st-label voice-label">음성(목소리) 선택</div>
+        <div class="voice-row">
+          <select id="st-voice" aria-label="음성(목소리) 선택">
+            <option value="">자동 선택 (기기 기본 한국어 음성)</option>
+          </select>
+          <button class="secondary-btn small voice-preview-btn" id="st-voice-preview" type="button">
+            <svg class="ico"><use href="#i-play"/></svg> 미리 듣기
+          </button>
+        </div>
+        <p class="hint" id="st-voice-hint">기기에 설치된 한국어 음성 목록을 불러오는 중…</p>
+      </div>
       <label class="switch-line">
         <span>다음 장 자동 넘김</span>
         <input type="checkbox" id="st-autonext" class="switch">
@@ -352,7 +386,7 @@
     <div class="st-group about">
       <div class="st-label">정보</div>
       <p class="hint">
-        <b>신구약 성경읽기 <span id="app-version">v1.1.0</span></b><br>
+        <b>신구약 성경읽기 <span id="app-version">v1.2.0</span></b><br>
         본문: 성경전서 개역한글판 (대한성서공회, 1961) — 저작재산권 보호기간 만료(Public Domain). 본문은 임의로 변경하지 않았습니다.<br>
         데이터 출처: github.com/crizin/bible-db (holybible.or.kr 수집분)
       </p>

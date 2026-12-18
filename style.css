@@ -1,5 +1,5 @@
 /* ══════════════════════════════════════════════════════════════════
-   신구약 성경읽기 v1.1.0 — style.css
+   신구약 성경읽기 v1.2.0 — style.css
    라이트 / 세피아 / 다크 테마 · 모바일 세로 화면 우선
    ══════════════════════════════════════════════════════════════════ */
 
@@ -557,6 +557,24 @@ html[data-theme="dark"] .import-result.err { background: #4a1f1a; color: #ffb4a8
   padding: 0 12px; white-space: nowrap;
 }
 .voice-preview-btn .ico { width: 13px; height: 13px; }
+
+/* ── Google Cloud AI 음성 설정 (v1.2.0) ─────────────────────────── */
+#st-engine { display: flex; margin-bottom: 2px; }
+#st-engine button { flex: 1 1 0; padding: 0 6px; font-size: 12.5px; white-space: nowrap; }
+#st-google-box[hidden], #st-device-box[hidden] { display: none; }
+.key-row { display: flex; gap: 8px; align-items: center; }
+.key-row input {
+  flex: 1; min-width: 0; height: 40px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text); font-size: 13.5px; padding: 0 10px; outline: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.key-row input:focus { border-color: var(--accent); }
+.key-toggle-btn { flex: 0 0 auto; height: 40px; min-width: 54px; padding: 0 10px; white-space: nowrap; }
+.key-toggle-btn.on { border-color: var(--accent); color: var(--accent); }
+.cache-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 4px; }
+.cache-count { font-size: 12px; font-weight: 700; color: var(--text-2); }
+.cache-row .secondary-btn { height: 34px; padding: 0 10px; font-size: 12px; white-space: nowrap; flex: 0 0 auto; }
+.cache-row .secondary-btn .ico { width: 14px; height: 14px; }
 
 /* ── 자동 스크롤 (v1.1.0) ─────────────────────────────────────────── */
 .as-fab {

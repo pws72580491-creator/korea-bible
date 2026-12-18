@@ -1,7 +1,7 @@
-# 📖 신구약 성경읽기 v1.1.0
+# 📖 신구약 성경읽기 v1.2.0
 
 개역한글(1961, Public Domain) 66권 전체를 오프라인에서 읽는 **PWA(설치형 웹앱)**입니다.
-휴대폰 세로 화면에 맞춘 읽기 화면, 365일 통독표, 소리 내어 읽기(음성 선택·배속 0.6x~2.0x),
+휴대폰 세로 화면에 맞춘 읽기 화면, 365일 통독표, 소리 내어 읽기(기기 내장 음성 + **Google Cloud AI 음성**, 배속 0.6x~2.0x),
 자동 스크롤, 형광펜·북마크·묵상 메모, 본문 검색, 내 성경 파일 불러오기(기기 로컬 저장), 백업/복원을 담았습니다.
 
 ---
@@ -26,7 +26,8 @@
 | **읽기 화면** | 글자 크기 9단계(15~30px), 줄간격 5단계, 라이트/세피아/다크 테마, 절 번호 표시, 절 단위 터치 선택 |
 | **내 성경 불러오기** | JSON·TXT 성경 파일을 파싱해 **IndexedDB(이 기기)에만** 저장. 상단 번역본 칩에서 `개역한글 ↔ 내 번역본` 전환. 외부 전송 없음 |
 | **통독 체크 & 365일 통독표** | 장마다 읽음 완료 체크, 구약/신약/전체 진행률, 1~365일차 분량(하루 3~4장) 바로 열기·완료 체크, 오늘 일차 표시 |
-| **소리 내어 읽기** | Web Speech API(TTS)로 절 단위 하이라이트·자동 스크롤, 재생/일시정지/정지, 배속 **0.6x~2.0x**(11단계), 다음 장 자동 넘김(기본 켜짐), WakeLock으로 화면 꺼짐 방지 |
+| **소리 내어 읽기** | **음성 엔진 선택**: ① 기기 내장 음성(Web Speech API · 오프라인) ② **Google Cloud AI 음성**(Neural2 / WaveNet · 온라인). 절 단위 하이라이트·자동 스크롤, 재생/일시정지/정지, 배속 **0.6x~2.0x**(11단계), 다음 장 자동 넘김(기본 켜짐), WakeLock으로 화면 꺼짐 방지 |
+| **Google Cloud AI 음성** | 설정에서 Google Cloud API 키(`type=password`, 보기/숨기기 토글, **localStorage에만 저장**)와 한국어 AI 목소리(ko-KR-Neural2-A/B/C, ko-KR-Wavenet-A/B/C/D)를 고르고 **미리 듣기**. 절을 합성한 MP3는 IndexedDB(`korea-bible-db` → `tts_audio`)에 **최근 300절 LRU 캐시**되어 같은 절·목소리·배속은 API를 다시 호출하지 않음(설정에서 「AI 음성 캐시 비우기」). 다음 절 1개를 미리 요청(prefetch)해 공백 최소화. 키 미입력·400/403/429·네트워크 오류 시 알기 쉬운 안내 후 정지 |
 | **상단 바 듣기 버튼** | 읽기 화면 상단 헤더의 🔊 듣기 버튼으로 스크롤 없이 바로 현재 장 재생/일시정지 |
 | **음성(목소리) 선택** | 기기에 설치된 한국어 음성 목록을 불러와 설정에서 고르고 **미리 듣기**. 고른 voiceURI는 localStorage(`kb.settings.v1`)에 저장 |
 | **자동 스크롤** | 소리 없이 눈으로 읽을 때 읽기 화면 오른쪽 아래 「자동 스크롤」 버튼으로 시작·일시정지·정지, 속도 0.5x~3.0x 조절. 장 끝에서 정지하거나 다음 장으로 이어서 넘어가기(설정), 듣기 중 현재 절 따라가기 ON/OFF(기본 ON) |
@@ -73,14 +74,14 @@
 index.html          앱 셸 (읽기·목차·통독·검색·보관함·설정 시트)
 style.css           테마(라이트/세피아/다크)와 반응형 스타일
 manifest.json       PWA 매니페스트 (이름 신구약 성경읽기 / 단축명 성경읽기 / standalone)
-sw.js               서비스 워커 — 앱 셸·본문 오프라인 캐시 (korea-bible-v1.1.0)
+sw.js               서비스 워커 — 앱 셸·본문 오프라인 캐시 (korea-bible-v1.2.0)
 vercel.json         Vercel 배포용 캐시 헤더
 data/krv.json       성경전서 개역한글판 66권 1,189장 31,101절 (경량 구조)
 js/books.js         66권 메타데이터 + 책 별칭(약어·영문) 테이블
-js/store.js         localStorage(설정·읽음·표시) + IndexedDB(내 성경 파일)
+js/store.js         localStorage(설정·읽음·표시) + IndexedDB(내 성경 파일 · AI 음성 캐시 tts_audio, DB v2)
 js/parser.js        내 성경 파일 파서 (JSON/JSONL/TXT)
 js/plan.js          365일 통독표 생성 (1,189장 고른 분배)
-js/tts.js           Web Speech API TTS + WakeLock
+js/tts.js           Web Speech API TTS + Google Cloud TTS(합성·캐시·prefetch·Audio 재생) + WakeLock
 js/app.js           UI 컨트롤러 전체
 icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon / favicon
 ```
@@ -122,4 +123,17 @@ icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon /
   `assetlinks.json`은 배포 도메인과 서명 키 SHA-256이 정해지면 기존 Deliv APK 빌드 절차와
   같은 방식으로 추가하면 됩니다.
 - 버전을 올릴 때는 `sw.js`의 `VERSION`과 `CACHE_NAME`을 함께 올려야 새 파일이 캐시됩니다.
-  (현재 `v1.1.0` — `manifest.json`의 `version`, 설정 화면 정보의 `v1.1.0`, `js/app.js`의 `APP_VERSION`도 함께 표기)
+  (현재 `v1.2.0` — `manifest.json`의 `version`, 설정 화면 정보의 `v1.2.0`, `js/app.js`의 `APP_VERSION`도 함께 표기)
+
+---
+
+## 6. Google Cloud AI 음성 사용법 (v1.2.0)
+
+1. [Google Cloud Console](https://console.cloud.google.com/)에서 프로젝트를 만들고 **Cloud Text-to-Speech API**를 사용 설정합니다.
+2. **API 및 서비스 → 사용자 인증 정보**에서 API 키를 발급합니다(웹 앱에서 부를 수 있도록 HTTP 리퍼러 제한을 두는 것을 권장합니다).
+3. 앱 **설정 → 소리 내어 읽기 → 음성 엔진**에서 **Google Cloud AI 음성**을 고르고, **Google Cloud API 키**를 입력한 뒤 **한국어 AI 목소리**를 선택합니다. 「미리 듣기」로 소리를 확인하세요.
+4. 듣기를 시작하면 절 단위로 `https://texttospeech.googleapis.com/v1/text:synthesize?key=…`에 `{ input:{text}, voice:{languageCode:'ko-KR', name}, audioConfig:{audioEncoding:'MP3', speakingRate} }` 형식으로 요청합니다.
+5. 합성 결과는 기기 IndexedDB(`korea-bible-db` > `tts_audio`, 최근 300절 LRU)에 캐시되어 같은 절·목소리·배속은 다시 호출하지 않습니다. 설정의 「AI 음성 캐시 비우기」로 비울 수 있습니다.
+6. API 키는 **이 기기의 localStorage(`kb.settings.v1`)에만** 저장되고 Google TTS API 호출 외에는 어디로도 전송되지 않으며, 백업 JSON에도 포함되지 않습니다. 키가 없거나 400/403/429 오류가 나면 안내 메시지를 띄우고 정지합니다.
+
+> Google Cloud TTS 무료 사용량은 월 100만 자(Standard/Neural2/WaveNet 기준)이며, 초과분은 유료입니다. 캐시가 같은 절 재청취 비용을 줄여 줍니다.
