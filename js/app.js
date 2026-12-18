@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.0.0 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.1.0 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -8,11 +8,13 @@
   var Plan = window.BPlan;
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.0.0';
+  var APP_VERSION = '1.1.0';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
-  var RATE_STEPS = [0.8, 1.0, 1.2, 1.5];
+  var RATE_STEPS = [0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.5, 1.7, 2.0];  // 읽기 배속 0.6x~2.0x
+  var AS_SPEEDS = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0];    // 자동 스크롤 속도 단계
+  var AS_BASE_PX = 42;                                  // 자동 스크롤 1.0x 기준 초당 픽셀
   var HL_COLORS = ['yellow', 'green', 'blue', 'pink'];
   var VIEW_TITLES = { library: '성경 목차', plan: '365일 통독표', search: '본문 검색', marks: '보관함' };
   var SEARCH_LIMIT = 150;
@@ -25,6 +27,10 @@
     theme: 'light',
     ttsRate: 1.0,
     ttsAutoNext: true,
+    ttsVoice: '',                  // 선택한 음성 voiceURI ('' = 자동)
+    ttsAutoScroll: true,           // 듣기 중 현재 절 따라가기
+    autoScrollNext: false,         // 자동 스크롤: 장 끝 도달 시 다음 장으로
+    autoScrollSpeed: 1.0,          // 자동 스크롤 속도 (0.5~3.0x)
     lastPos: { b: 1, c: 1 },
     planStart: null
   };
@@ -54,6 +60,7 @@
 
   var searchState = { q: '', testament: 'ALL', book: 0, results: [], total: 0 };
   var ttsPos = null;              // { b, c } — 지금 읽고 있는 장
+  var autoScroll = { active: false, paused: false, raf: 0, lastTs: 0, pos: 0 };
 
   // ══════════════════════════════════════════════════════════════════
   // 유틸
@@ -101,6 +108,11 @@
     out.lineHeight = Number(out.lineHeight);
     if (!THEME_COLORS[out.theme]) out.theme = 'light';
     if (!(out.ttsRate >= 0.5 && out.ttsRate <= 2)) out.ttsRate = 1.0;
+    if (typeof out.ttsAutoNext !== 'boolean') out.ttsAutoNext = true;
+    if (typeof out.ttsVoice !== 'string') out.ttsVoice = '';
+    if (typeof out.ttsAutoScroll !== 'boolean') out.ttsAutoScroll = true;
+    if (typeof out.autoScrollNext !== 'boolean') out.autoScrollNext = false;
+    if (!(out.autoScrollSpeed >= 0.5 && out.autoScrollSpeed <= 3)) out.autoScrollSpeed = 1.0;
     if (!out.lastPos || !(out.lastPos.b >= 1 && out.lastPos.b <= 66)) out.lastPos = { b: 1, c: 1 };
     if (out.translation !== 'custom') out.translation = 'krv';
     return out;
@@ -243,7 +255,9 @@
   // ══════════════════════════════════════════════════════════════════
   function showView(name) {
     if (!VIEW_TITLES[name] && name !== 'reader') name = 'reader';
+    if (name !== 'reader' && autoScroll.active) stopAutoScroll();
     activeView = name;
+    document.body.classList.toggle('reading-view', name === 'reader');
     var views = document.querySelectorAll('.view');
     for (var i = 0; i < views.length; i++) views[i].classList.toggle('active', views[i].dataset.view === name);
     var bns = document.querySelectorAll('.bn-btn');
@@ -409,6 +423,7 @@
     b = clamp(parseInt(b, 10) || 1, 1, 66);
     c = clamp(parseInt(c, 10) || 1, 1, canonicalCount(b));
     if (!opts.keepTts) stopTts();
+    if (!opts.keepAutoScroll) stopAutoScroll();
     closeVerseSheet(true);
     current = { b: b, c: c };
     settings.lastPos = { b: b, c: c };
@@ -512,6 +527,7 @@
   function startTtsForChapter(startVerse) {
     if (!TTS.isSupported()) { toast('이 브라우저에서는 소리 내어 읽기를 지원하지 않습니다.'); return; }
     if (!chapterVerses.length) { toast('읽을 본문이 없습니다.'); return; }
+    stopAutoScroll();
     var idx = 0;
     if (startVerse) {
       for (var i = 0; i < chapterVerses.length; i++) {
@@ -538,18 +554,37 @@
   function updateListenButtons() {
     var btn = $('btn-listen');
     var active = TTS.isPlaying() && ttsPos && ttsPos.b === current.b && ttsPos.c === current.c;
+    var paused = !!(active && TTS.isPaused());
     btn.classList.toggle('playing', !!active);
     var label = btn.querySelector('span');
     var use = btn.querySelector('use');
     if (active) {
-      var paused = TTS.isPaused();
       label.textContent = paused ? '계속 듣기' : '일시정지';
-      use.setAttribute('href', paused ? '#i-play' : '#i-pause');
       use.setAttribute('href', paused ? '#i-play' : '#i-pause');
     } else {
       label.textContent = '듣기';
       use.setAttribute('href', '#i-volume');
     }
+    // 상단 바 듣기 버튼도 같은 상태로 맞춘다
+    var top = $('btn-listen-top');
+    if (top) {
+      top.classList.toggle('playing', !!active);
+      top.classList.toggle('paused', paused);
+      var tuse = top.querySelector('use');
+      if (tuse) tuse.setAttribute('href', active ? (paused ? '#i-play' : '#i-pause') : '#i-volume');
+      top.setAttribute('aria-pressed', active ? 'true' : 'false');
+      top.setAttribute('aria-label', active ? (paused ? '계속 듣기' : '일시정지') : '듣기');
+      top.setAttribute('title', active ? (paused ? '계속 듣기' : '일시정지') : '듣기');
+    }
+  }
+
+  function rateIndex(r) {
+    var best = 0, diff = Infinity;
+    for (var i = 0; i < RATE_STEPS.length; i++) {
+      var d = Math.abs(RATE_STEPS[i] - Number(r));
+      if (d < diff) { diff = d; best = i; }
+    }
+    return best;
   }
 
   function updateTtsBar() {
@@ -572,6 +607,10 @@
     var use = $('tts-pause').querySelector('use');
     use.setAttribute('href', paused ? '#i-play' : '#i-pause');
     $('tts-rate').textContent = Number(settings.ttsRate).toFixed(1) + 'x';
+    var ri = rateIndex(settings.ttsRate);
+    var down = $('tts-rate-down'), up = $('tts-rate-up');
+    if (down) down.disabled = ri <= 0;
+    if (up) up.disabled = ri >= RATE_STEPS.length - 1;
     updateListenButtons();
   }
 
@@ -584,11 +623,15 @@
         var ve = document.getElementById('verse-' + ttsPos.b + '-' + ttsPos.c + '-' + item.v);
         if (ve) {
           ve.classList.add('tts-current');
-          try { ve.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { ve.scrollIntoView(); }
+          // 설정: 듣기 중 현재 읽는 절로 부드럽게 따라가기 (기본 ON)
+          if (settings.ttsAutoScroll && activeView === 'reader') {
+            try { ve.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { ve.scrollIntoView(); }
+          }
         }
         updateTtsBar();
       },
       onState: function () { updateTtsBar(); },
+      onVoices: function () { refreshVoiceSelect(); },
       onError: function (err) {
         if (err === 'not-allowed' || err === 'audio-busy' || err === 'synthesis-unavailable' || err === 'language-unavailable') {
           console.warn('[TTS]', err);
@@ -618,6 +661,146 @@
         else { ttsPos = null; updateTtsBar(); }
       }
     });
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 자동 스크롤 (소리 없이 눈으로 읽을 때)
+  // ══════════════════════════════════════════════════════════════════
+  function asSpeedLabel(v) {
+    var n = Number(v);
+    return (n === Math.round(n) ? n.toFixed(1) : String(n)) + 'x';
+  }
+  function asSpeedIndex(v) {
+    var best = 0, diff = Infinity;
+    for (var i = 0; i < AS_SPEEDS.length; i++) {
+      var d = Math.abs(AS_SPEEDS[i] - Number(v));
+      if (d < diff) { diff = d; best = i; }
+    }
+    return best;
+  }
+  function autoScrollMax(box) { return Math.max(0, box.scrollHeight - box.clientHeight); }
+
+  function updateAutoScrollUI() {
+    var active = autoScroll.active;
+    document.body.classList.toggle('autoscroll-active', active);
+    var bar = $('as-bar');
+    if (bar) bar.hidden = !active;
+    var fab = $('as-fab');
+    if (fab) fab.hidden = active;
+    if (!active) return;
+    var paused = autoScroll.paused;
+    $('as-title').textContent = paused ? '자동 스크롤 일시정지됨' : '자동 스크롤 중';
+    $('as-sub').textContent = asSpeedLabel(settings.autoScrollSpeed) + (settings.autoScrollNext ? ' · 다음 장으로 이어서' : ' · 장 끝에서 멈춤');
+    $('as-speed-val').textContent = asSpeedLabel(settings.autoScrollSpeed);
+    var use = $('as-pause').querySelector('use');
+    if (use) use.setAttribute('href', paused ? '#i-play' : '#i-pause');
+    $('as-pause').setAttribute('aria-label', paused ? '자동 스크롤 계속' : '자동 스크롤 일시정지');
+    $('as-pause').setAttribute('aria-pressed', paused ? 'false' : 'true');
+    var si = asSpeedIndex(settings.autoScrollSpeed);
+    $('as-slower').disabled = si <= 0;
+    $('as-faster').disabled = si >= AS_SPEEDS.length - 1;
+  }
+
+  function autoScrollTick(ts) {
+    if (!autoScroll.active || autoScroll.paused) return;
+    var box = $('reader-scroll');
+    if (!box) { stopAutoScroll(); return; }
+    if (!autoScroll.lastTs) autoScroll.lastTs = ts;
+    var dt = Math.min(0.1, Math.max(0, (ts - autoScroll.lastTs) / 1000));
+    autoScroll.lastTs = ts;
+    var st = box.scrollTop;
+    // 사용자가 손으로 스크롤했으면 그 위치에서 이어 간다
+    if (Math.abs(st - autoScroll.pos) > 3) autoScroll.pos = st;
+    var max = autoScrollMax(box);
+    autoScroll.pos += AS_BASE_PX * Number(settings.autoScrollSpeed) * dt;
+    if (autoScroll.pos >= max) {
+      box.scrollTop = max;
+      autoScroll.pos = max;
+      autoScrollReachedBottom();
+      return;
+    }
+    box.scrollTop = autoScroll.pos;
+    autoScroll.raf = requestAnimationFrame(autoScrollTick);
+  }
+
+  function autoScrollReachedBottom() {
+    if (!autoScroll.active) return;
+    if (settings.autoScrollNext) {
+      var next = adjacent(current.b, current.c, 1);
+      var tries = 0;
+      while (next && tries < 5 && !activeHasChapter(next.b, next.c)) { next = adjacent(next.b, next.c, 1); tries++; }
+      if (next) {
+        openChapter(next.b, next.c, { keepAutoScroll: true });
+        autoScroll.pos = 0;
+        autoScroll.lastTs = 0;
+        cancelAnimationFrame(autoScroll.raf);
+        autoScroll.raf = requestAnimationFrame(autoScrollTick);
+        updateAutoScrollUI();
+        toast('「' + bookName(current.b) + ' ' + current.c + '장」으로 넘어가 자동 스크롤을 계속합니다');
+        return;
+      }
+    }
+    var hasNext = !!adjacent(current.b, current.c, 1);
+    stopAutoScroll();
+    toast(hasNext ? '이 장 끝에 도달해 자동 스크롤을 멈췄습니다' : '마지막 장 끝에 도달해 자동 스크롤을 멈췄습니다');
+  }
+
+  function startAutoScroll() {
+    if (activeView !== 'reader') showView('reader');
+    if (TTS.isPlaying() || TTS.isPaused()) stopTts();
+    var box = $('reader-scroll');
+    if (!box) return;
+    autoScroll.active = true;
+    autoScroll.paused = false;
+    // 픽셀 단위 자동 스크롤이 브라우저의 부드러운 스크롤 애니메이션과 겹치지 않게 한다
+    try { box.style.scrollBehavior = 'auto'; } catch (e) {}
+    autoScroll.pos = box.scrollTop;
+    autoScroll.lastTs = 0;
+    updateAutoScrollUI();
+    cancelAnimationFrame(autoScroll.raf);
+    autoScroll.raf = requestAnimationFrame(autoScrollTick);
+    toast('자동 스크롤을 시작합니다 (' + asSpeedLabel(settings.autoScrollSpeed) + ')');
+  }
+
+  function pauseAutoScroll(force) {
+    if (!autoScroll.active) return;
+    var next = typeof force === 'boolean' ? force : !autoScroll.paused;
+    autoScroll.paused = next;
+    cancelAnimationFrame(autoScroll.raf);
+    autoScroll.raf = 0;
+    if (!next) {
+      var box = $('reader-scroll');
+      if (box) autoScroll.pos = box.scrollTop;
+      autoScroll.lastTs = 0;
+      autoScroll.raf = requestAnimationFrame(autoScrollTick);
+    }
+    updateAutoScrollUI();
+  }
+
+  function stopAutoScroll() {
+    autoScroll.active = false;
+    autoScroll.paused = false;
+    if (autoScroll.raf) cancelAnimationFrame(autoScroll.raf);
+    autoScroll.raf = 0;
+    autoScroll.lastTs = 0;
+    autoScroll.pos = 0;
+    document.body.classList.remove('autoscroll-active');
+    var box = $('reader-scroll');
+    if (box) { try { box.style.scrollBehavior = ''; } catch (e) {} }
+    var bar = $('as-bar');
+    if (bar) bar.hidden = true;
+    var fab = $('as-fab');
+    if (fab) fab.hidden = false;
+  }
+
+  function stepAutoScrollSpeed(dir) {
+    var i = clamp(asSpeedIndex(settings.autoScrollSpeed) + dir, 0, AS_SPEEDS.length - 1);
+    var v = AS_SPEEDS[i];
+    if (v === settings.autoScrollSpeed) return;
+    settings.autoScrollSpeed = v;
+    saveSettings();
+    updateAutoScrollUI();
+    toast('자동 스크롤 속도 ' + asSpeedLabel(v));
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -1212,7 +1395,78 @@
     saveSettings();
     TTS.setRate(r);
     $('st-rate').value = String(r);
+    if ($('st-rate').selectedIndex === -1) { $('st-rate').value = String(RATE_STEPS[rateIndex(r)]); }
     updateTtsBar();
+  }
+
+  function stepRate(dir) {
+    var i = clamp(rateIndex(settings.ttsRate) + dir, 0, RATE_STEPS.length - 1);
+    var next = RATE_STEPS[i];
+    if (next === settings.ttsRate) return;
+    setRate(next);
+    toast('읽기 배속 ' + next.toFixed(1) + 'x');
+  }
+
+  // ── 음성(목소리) 선택 ───────────────────────────────────────────────
+  function refreshVoiceSelect() {
+    var sel = $('st-voice');
+    if (!sel) return;
+    var list = TTS.getVoices();
+    var keep = sel.value || settings.ttsVoice || '';
+    sel.textContent = '';
+    var auto = document.createElement('option');
+    auto.value = '';
+    auto.textContent = '자동 선택 (기기 기본 한국어 음성)';
+    sel.appendChild(auto);
+    var found = false;
+    list.forEach(function (v) {
+      var uri = v.voiceURI || v.name || '';
+      var o = document.createElement('option');
+      o.value = uri;
+      o.textContent = (v.name || '한국어 음성') + ' · ' + (v.lang || 'ko') + (v.localService ? '' : ' · 온라인');
+      if (uri === keep) found = true;
+      sel.appendChild(o);
+    });
+    if (!list.length) {
+      var none = document.createElement('option');
+      none.value = '';
+      none.disabled = true;
+      none.textContent = '한국어 음성이 아직 감지되지 않았습니다';
+      sel.appendChild(none);
+    }
+    sel.value = found ? keep : '';
+    var hint = $('st-voice-hint');
+    if (hint) {
+      if (!TTS.isSupported()) {
+        hint.textContent = '이 브라우저에서는 소리 내어 읽기(Web Speech API)를 지원하지 않습니다.';
+      } else if (!list.length) {
+        hint.textContent = '기기에 설치된 한국어 음성이 감지되지 않았습니다. 음성 데이터를 설치하면 목록에 나타납니다.';
+      } else {
+        var cur = list.filter(function (v) { return (v.voiceURI || v.name) === sel.value; })[0];
+        hint.textContent = '한국어 음성 ' + list.length + '개 감지됨 · ' +
+          (cur ? '선택: ' + cur.name : '자동 선택: ' + list[0].name + ' (' + (list[0].lang || 'ko') + ')');
+      }
+    }
+  }
+
+  function selectVoice(uri) {
+    settings.ttsVoice = uri ? String(uri) : '';
+    saveSettings();
+    TTS.setVoice(settings.ttsVoice);
+    refreshVoiceSelect();
+    var list = TTS.getVoices();
+    var cur = list.filter(function (v) { return (v.voiceURI || v.name) === settings.ttsVoice; })[0];
+    toast(cur ? '음성을 선택했습니다: ' + cur.name : '음성을 자동 선택으로 되돌렸습니다');
+  }
+
+  function previewVoice() {
+    if (!TTS.isSupported()) { toast('이 브라우저에서는 미리 듣기를 지원하지 않습니다.'); return; }
+    var sel = $('st-voice');
+    var uri = sel ? sel.value : settings.ttsVoice;
+    if (!TTS.preview(uri, settings.ttsRate)) { toast('미리 듣기를 재생하지 못했습니다.'); return; }
+    var list = TTS.getVoices();
+    var cur = list.filter(function (v) { return (v.voiceURI || v.name) === uri; })[0];
+    toast('미리 듣기 · ' + (cur ? cur.name : '자동 선택 음성'));
   }
 
   function syncSettingsUI() {
@@ -1222,8 +1476,11 @@
     var thBtns = $('st-theme').querySelectorAll('button');
     for (var j = 0; j < thBtns.length; j++) thBtns[j].classList.toggle('active', thBtns[j].dataset.theme === settings.theme);
     $('st-rate').value = String(settings.ttsRate);
-    if ($('st-rate').selectedIndex === -1) { $('st-rate').value = '1'; }
+    if ($('st-rate').selectedIndex === -1) { $('st-rate').value = String(RATE_STEPS[rateIndex(settings.ttsRate)]); }
     $('st-autonext').checked = !!settings.ttsAutoNext;
+    $('st-tts-autoscroll').checked = !!settings.ttsAutoScroll;
+    $('st-as-next').checked = !!settings.autoScrollNext;
+    refreshVoiceSelect();
     if (!TTS.isSupported()) {
       $('st-tts-hint').textContent = '이 브라우저에서는 소리 내어 읽기(Web Speech API)를 지원하지 않습니다.';
     }
@@ -1252,7 +1509,11 @@
         lineHeight: settings.lineHeight,
         theme: settings.theme,
         ttsRate: settings.ttsRate,
-        ttsAutoNext: settings.ttsAutoNext
+        ttsAutoNext: settings.ttsAutoNext,
+        ttsVoice: settings.ttsVoice,
+        ttsAutoScroll: settings.ttsAutoScroll,
+        autoScrollNext: settings.autoScrollNext,
+        autoScrollSpeed: settings.autoScrollSpeed
       },
       plan: { start: settings.planStart },
       read: readMap,
@@ -1325,11 +1586,17 @@
         if (THEME_COLORS[s.theme]) settings.theme = s.theme;
         if (s.ttsRate >= 0.5 && s.ttsRate <= 2) settings.ttsRate = Number(s.ttsRate);
         if (typeof s.ttsAutoNext === 'boolean') settings.ttsAutoNext = s.ttsAutoNext;
+        if (typeof s.ttsVoice === 'string') settings.ttsVoice = s.ttsVoice;
+        if (typeof s.ttsAutoScroll === 'boolean') settings.ttsAutoScroll = s.ttsAutoScroll;
+        if (typeof s.autoScrollNext === 'boolean') settings.autoScrollNext = s.autoScrollNext;
+        if (s.autoScrollSpeed >= 0.5 && s.autoScrollSpeed <= 3) settings.autoScrollSpeed = Number(s.autoScrollSpeed);
       }
       if (data.plan && typeof data.plan.start === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.plan.start)) {
         settings.planStart = data.plan.start;
       }
       saveSettings(); saveRead(); saveMarks();
+      TTS.setRate(settings.ttsRate);
+      TTS.setVoice(settings.ttsVoice);
       applyAppearance();
       syncSettingsUI();
       if (activeView === 'reader') renderReader({ keepScroll: true });
@@ -1371,6 +1638,25 @@
       }
       startTtsForChapter(0);
     });
+    // 상단 바 듣기 버튼 — 스크롤하지 않고 바로 현재 장 재생/일시정지
+    $('btn-listen-top').addEventListener('click', function () {
+      if (activeView !== 'reader') {
+        showView('reader');
+        updateListenButtons();
+      }
+      if (TTS.isPlaying() && ttsPos && ttsPos.b === current.b && ttsPos.c === current.c) {
+        TTS.toggle();
+        return;
+      }
+      startTtsForChapter(0);
+    });
+
+    // 자동 스크롤 (소리 없이 읽기)
+    $('as-fab').addEventListener('click', startAutoScroll);
+    $('as-pause').addEventListener('click', function () { pauseAutoScroll(); });
+    $('as-stop').addEventListener('click', stopAutoScroll);
+    $('as-slower').addEventListener('click', function () { stepAutoScrollSpeed(-1); });
+    $('as-faster').addEventListener('click', function () { stepAutoScrollSpeed(1); });
 
     // 스와이프 (읽기 화면)
     var scrollBox = $('reader-scroll');
@@ -1440,12 +1726,9 @@
     // TTS 바
     $('tts-pause').addEventListener('click', function () { TTS.toggle(); });
     $('tts-stop').addEventListener('click', function () { stopTts(); });
-    $('tts-rate').addEventListener('click', function () {
-      var i = RATE_STEPS.indexOf(Number(settings.ttsRate));
-      var next = RATE_STEPS[(i + 1) % RATE_STEPS.length];
-      setRate(next);
-      toast('읽기 배속 ' + next.toFixed(1) + 'x');
-    });
+    $('tts-rate').addEventListener('click', function () { stepRate(1); });
+    $('tts-rate-up').addEventListener('click', function () { stepRate(1); });
+    $('tts-rate-down').addEventListener('click', function () { stepRate(-1); });
 
     // 목차
     $('btn-continue').addEventListener('click', function () { openChapter(current.b, current.c, { push: false }); });
@@ -1526,6 +1809,19 @@
       saveSettings();
       updateTtsBar();
     });
+    $('st-tts-autoscroll').addEventListener('change', function () {
+      settings.ttsAutoScroll = !!this.checked;
+      saveSettings();
+      toast(settings.ttsAutoScroll ? '듣기 중 현재 절을 따라갑니다' : '듣기 중 자동 스크롤을 껐습니다');
+    });
+    $('st-as-next').addEventListener('change', function () {
+      settings.autoScrollNext = !!this.checked;
+      saveSettings();
+      updateAutoScrollUI();
+      toast(settings.autoScrollNext ? '자동 스크롤이 장 끝에서 다음 장으로 넘어갑니다' : '자동 스크롤이 장 끝에서 멈춥니다');
+    });
+    $('st-voice').addEventListener('change', function () { selectVoice(this.value); });
+    $('st-voice-preview').addEventListener('click', previewVoice);
     $('st-bible-import').addEventListener('click', function () { $('st-bible-file').click(); });
     $('st-bible-file').addEventListener('change', function () {
       var f = this.files && this.files[0];
@@ -1597,6 +1893,9 @@
 
   function boot() {
     applyAppearance();
+    document.body.classList.add('reading-view');
+    TTS.setRate(settings.ttsRate);
+    TTS.setVoice(settings.ttsVoice);
     initTts();
     bindEvents();
     updateGlobalProgress();
