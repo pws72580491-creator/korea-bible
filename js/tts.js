@@ -1,10 +1,13 @@
-/* 소리 내어 읽기 — Web Speech API(TTS) + 화면 켜짐 유지(WakeLock) + 한국어 음성(목소리) 선택
-   신구약 성경읽기 v1.1.0 */
+/* 소리 내어 읽기 — 기기 내장 Web Speech API(TTS) + Google Cloud Text-to-Speech API + WakeLock
+   - 음성 엔진: 'device' (기기 내장 · 오프라인) / 'google' (Google Cloud AI 음성 · 온라인)
+   - Google 모드: 절 단위 합성(MP3) → IndexedDB 캐시(LRU 300절) → Audio 재생, 다음 절 1개 선요청(prefetch)
+   신구약 성경읽기 v1.2.0 */
 (function (root) {
   'use strict';
 
   var synth = root.speechSynthesis || null;
-  var supported = !!(synth && typeof root.SpeechSynthesisUtterance !== 'undefined');
+  var deviceSupported = !!(synth && typeof root.SpeechSynthesisUtterance !== 'undefined');
+  var googleSupported = !!(typeof root.fetch === 'function' && typeof root.Audio !== 'undefined');
 
   var items = [];       // [{ v: 절번호, text: '…' }]
   var idx = -1;         // 현재 절 인덱스
@@ -16,12 +19,39 @@
   var wakelock = null;
   var handlers = {};
 
-  // ── 음성(목소리) 목록 ───────────────────────────────────────────────
-  var voices = [];            // 기기에 설치된 한국어 음성 (선호 순 정렬)
-  var selectedVoiceURI = '';  // 사용자가 고른 voiceURI ('' = 자동 선택)
-  var voicesAttached = false;
-  var previewUtter = null;
-  var PREVIEW_TEXT = '여호와는 나의 목자시니 내가 부족함이 없으리로다';
+  // ── 음성 엔진 설정 ──────────────────────────────────────────────────
+  var engine = 'device';           // 'device' | 'google'
+  var apiKey = '';                 // Google Cloud API 키 (localStorage에만 저장, 여기서만 사용)
+  var googleVoice = 'ko-KR-Neural2-A';
+  var GOOGLE_TTS_URL = 'https://texttospeech.googleapis.com/v1/text:synthesize';
+  var GOOGLE_VOICES = [
+    { name: 'ko-KR-Neural2-A', label: 'ko-KR-Neural2-A · 여성 · 차분한 낭독' },
+    { name: 'ko-KR-Neural2-B', label: 'ko-KR-Neural2-B · 여성 · 밝은 톤' },
+    { name: 'ko-KR-Neural2-C', label: 'ko-KR-Neural2-C · 남성 · 차분한 낭독' },
+    { name: 'ko-KR-Wavenet-A', label: 'ko-KR-Wavenet-A · 여성 · 자연스러운 낭독' },
+    { name: 'ko-KR-Wavenet-B', label: 'ko-KR-Wavenet-B · 남성 · 차분한 톤' },
+    { name: 'ko-KR-Wavenet-C', label: 'ko-KR-Wavenet-C · 남성 · 밝은 톤' },
+    { name: 'ko-KR-Wavenet-D', label: 'ko-KR-Wavenet-D · 남성 · 깊은 톤' }
+  ];
+  var PREVIEW_TEXT = '여호와는 나의 목자시니 내게 부족함이 없으리로다';
+  var chapterBook = 0;             // 현재 읽는 책 번호 (캐시 키용)
+  var chapterNo = 0;               // 현재 읽는 장 번호 (캐시 키용)
+
+  // Google 모드 재생 상태
+  var audio = null;                // 현재 재생 중인 HTMLAudioElement
+  var audioUrl = '';               // objectURL (해제용)
+  var audioVerse = -1;             // audio에 담긴 절 인덱스
+  var prefetch = { key: '', promise: null };   // 다음 절 1개 선요청
+  var previewAudio = null;
+  var previewUrl = '';
+  var previewGen = 0;
+
+  function clampRate(r) {
+    r = Math.round(Number(r) * 10) / 10;
+    if (!(r >= 0.5 && r <= 2)) r = 1.0;
+    return Math.max(0.5, Math.min(2, r));
+  }
+  function hasBStore() { return !!(root.BStore && typeof root.BStore.ttsGet === 'function'); }
 
   function emit() {
     if (handlers.onState) { try { handlers.onState(); } catch (e) {} }
@@ -30,6 +60,9 @@
     if (handlers.onVoices) {
       try { handlers.onVoices(voices.slice()); } catch (e) {}
     }
+  }
+  function emitError(code) {
+    if (handlers.onError) { try { handlers.onError(code); } catch (e) {} }
   }
 
   // ── WakeLock ────────────────────────────────────────────────────────
@@ -57,7 +90,12 @@
     }
   } catch (e) {}
 
-  // ── 음성 고르기 ──────────────────────────────────────────────────────
+  // ── 기기 음성(목소리) 목록 ────────────────────────────────────────────
+  var voices = [];            // 기기에 설치된 한국어 음성 (선호 순 정렬)
+  var selectedVoiceURI = '';  // 사용자가 고른 voiceURI ('' = 자동 선택)
+  var voicesAttached = false;
+  var previewUtter = null;
+
   function isKorean(v) { return !!(v && /^ko([-_]|$)/i.test(v.lang || '')); }
   function voiceKey(v) { return v ? String(v.voiceURI || v.name || '') : ''; }
 
@@ -73,7 +111,7 @@
   }
 
   function refreshVoices() {
-    if (!supported) { voices = []; return voices; }
+    if (!deviceSupported) { voices = []; return voices; }
     try {
       var all = synth.getVoices() || [];
       var ko = [];
@@ -99,7 +137,7 @@
   }
 
   function bindVoices() {
-    if (!supported || voicesAttached) return;
+    if (!deviceSupported || voicesAttached) return;
     voicesAttached = true;
     try {
       if (synth.addEventListener) synth.addEventListener('voiceschanged', onVoicesChanged);
@@ -108,7 +146,7 @@
   }
 
   function findVoiceByURI(uri) {
-    if (!uri || !supported) return null;
+    if (!uri || !deviceSupported) return null;
     try {
       var all = synth.getVoices() || [];
       for (var i = 0; i < all.length; i++) if (voiceKey(all[i]) === uri) return all[i];
@@ -136,7 +174,225 @@
     return u;
   }
 
-  // ── 본문 읽기 ────────────────────────────────────────────────────────
+  // ── Google Cloud TTS ────────────────────────────────────────────────
+  function gKey(item, r) {
+    var rr = Math.round(Number(r != null ? r : rate) * 100) / 100;
+    return 'g|' + chapterBook + ':' + chapterNo + ':' + (item ? item.v : 0) + '|' + googleVoice + '|' + rr;
+  }
+
+  function b64ToBlob(b64, mime) {
+    var bin = root.atob(String(b64 || ''));
+    var len = bin.length;
+    var bytes = new Uint8Array(len);
+    for (var i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    try { return new Blob([bytes], { type: mime || 'audio/mpeg' }); }
+    catch (e) { return bytes.buffer; }
+  }
+
+  function requestGoogleAudio(text, voiceName, useRate, key) {
+    var url = GOOGLE_TTS_URL + '?key=' + encodeURIComponent(key);
+    var body = {
+      input: { text: String(text) },
+      voice: { languageCode: 'ko-KR', name: voiceName },
+      audioConfig: { audioEncoding: 'MP3', speakingRate: clampRate(useRate) }
+    };
+    return root.fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }).then(function (res) {
+      if (!res || !res.ok) {
+        var err = new Error('HTTP ' + (res ? res.status : '?'));
+        err.status = res ? res.status : 0;
+        err.code = 'http-' + (res ? res.status : '0');
+        throw err;
+      }
+      return res.json();
+    }, function (netErr) {
+      var e2 = new Error('network');
+      e2.code = 'network';
+      e2.cause = netErr;
+      throw e2;
+    }).then(function (data) {
+      if (!data || !data.audioContent) {
+        var e3 = new Error('empty audioContent');
+        e3.code = 'no-audio';
+        throw e3;
+      }
+      return b64ToBlob(data.audioContent, 'audio/mpeg');
+    });
+  }
+
+  function googleErrorCode(err) {
+    if (err && err.status) return 'google-http-' + err.status;
+    if (err && err.code === 'no-audio') return 'google-no-audio';
+    if (err && err.code === 'play') return 'google-play';
+    return 'google-network';
+  }
+
+  // 캐시 조회 → 없으면 API 합성 → 캐시 저장. 항상 { ok:true, blob } / { ok:false, err } 로 resolve.
+  function loadAudioSafe(item, key, useRate) {
+    var p;
+    if (hasBStore()) {
+      p = root.BStore.ttsGet(key).catch(function () { return null; });
+    } else {
+      p = Promise.resolve(null);
+    }
+    return p.then(function (rec) {
+      if (rec && rec.blob) return { ok: true, blob: rec.blob, cached: true };
+      return requestGoogleAudio(item.text, googleVoice, useRate, apiKey).then(function (blob) {
+        if (hasBStore()) {
+          return root.BStore.ttsPut({ key: key, blob: blob, text: item.text, voice: googleVoice, rate: clampRate(useRate) })
+            .then(function () { return { ok: true, blob: blob, cached: false }; }, function () { return { ok: true, blob: blob, cached: false }; });
+        }
+        return { ok: true, blob: blob, cached: false };
+      }, function (err) {
+        return { ok: false, err: err || {} };
+      });
+    });
+  }
+
+  function stopAudio() {
+    if (audio) {
+      try {
+        audio.onended = null; audio.onerror = null; audio.onplaying = null; audio.onplay = null;
+        audio.pause();
+      } catch (e) {}
+      try {
+        if (audio.removeAttribute) audio.removeAttribute('src');
+        audio.src = '';
+        if (audio.load) audio.load();
+      } catch (e) {}
+      audio = null;
+    }
+    if (audioUrl) {
+      try { root.URL.revokeObjectURL(audioUrl); } catch (e) {}
+      audioUrl = '';
+    }
+    audioVerse = -1;
+  }
+
+  function stopPreviewAudio() {
+    previewGen++;
+    if (previewAudio) {
+      try { previewAudio.onended = null; previewAudio.onerror = null; previewAudio.pause(); } catch (e) {}
+      try { if (previewAudio.removeAttribute) previewAudio.removeAttribute('src'); previewAudio.src = ''; } catch (e) {}
+      previewAudio = null;
+    }
+    if (previewUrl) {
+      try { root.URL.revokeObjectURL(previewUrl); } catch (e) {}
+      previewUrl = '';
+    }
+  }
+
+  function prefetchVerse(i) {
+    if (engine !== 'google' || !apiKey) return;
+    if (i < 0 || i >= items.length) return;
+    var item = items[i];
+    var key = gKey(item, rate);
+    if (prefetch.key === key && prefetch.promise) return;
+    prefetch = { key: key, promise: loadAudioSafe(item, key, rate) };
+  }
+
+  function failGoogle(code) {
+    stopSilent();
+    releaseWake();
+    emit();
+    emitError(code);
+  }
+
+  function finishGoogleEnd() {
+    playing = false; paused = false; idx = -1;
+    stopAudio();
+    releaseWake();
+    emit();
+    if (handlers.onEnd) { try { handlers.onEnd(); } catch (e) {} }
+  }
+
+  function googlePlayFrom(i) {
+    if (!playing || paused) return;
+    if (i >= items.length) { finishGoogleEnd(); return; }
+    if (!apiKey) { failGoogle('google-missing-key'); return; }
+    idx = i;
+    var myGen = gen;
+    var item = items[i];
+    var r = rate;
+    var key = gKey(item, r);
+    var p;
+    if (prefetch.key === key && prefetch.promise) {
+      p = prefetch.promise;
+      prefetch = { key: '', promise: null };
+    } else {
+      p = loadAudioSafe(item, key, r);
+    }
+    p.then(function (res) {
+      if (myGen !== gen || !playing || paused) return;
+      if (!res || !res.ok) { failGoogle(googleErrorCode(res && res.err)); return; }
+      prefetchVerse(i + 1);
+      startAudio(res.blob, i, myGen, item, r);
+    });
+  }
+
+  function startAudio(blob, i, myGen, item, useRate) {
+    stopAudio();
+    var url;
+    try { url = root.URL.createObjectURL(blob); } catch (e) { failGoogle('google-play'); return; }
+    var a = null;
+    try {
+      a = new root.Audio();
+      if (a && a.preload !== undefined) a.preload = 'auto';
+    } catch (e) { a = null; }
+    if (!a) {
+      try { a = root.document.createElement('audio'); } catch (e2) { a = null; }
+    }
+    if (!a) {
+      try { root.URL.revokeObjectURL(url); } catch (e) {}
+      failGoogle('google-play');
+      return;
+    }
+    audio = a; audioUrl = url; audioVerse = i;
+    try { a.src = url; } catch (e) {}
+    try { a.playbackRate = clampRate(useRate); } catch (e) {}
+
+    var started = false;
+    function markStart() {
+      if (started || myGen !== gen) return;
+      if (!playing || paused) return;
+      started = true;
+      errStreak = 0;
+      emit();
+      if (handlers.onVerse) { try { handlers.onVerse(i, item); } catch (e) {} }
+    }
+    a.onplaying = markStart;
+    a.onplay = markStart;
+    a.onended = function () {
+      if (myGen !== gen) return;
+      if (audio === a) { audio = null; audioVerse = -1; }
+      if (audioUrl === url) {
+        try { root.URL.revokeObjectURL(url); } catch (e) {}
+        audioUrl = '';
+      }
+      if (!playing || paused) return;
+      googlePlayFrom(i + 1);
+    };
+    a.onerror = function () {
+      if (myGen !== gen) return;
+      failGoogle('google-play');
+    };
+    var pr = null;
+    try { pr = a.play(); } catch (e) { failGoogle('google-play'); return; }
+    if (pr && typeof pr.then === 'function') {
+      pr.then(function () { markStart(); }, function (e) {
+        if (myGen !== gen) return;
+        if (e && e.name === 'AbortError') return;   // 일시정지·정지로 인한 중단은 무시
+        failGoogle('google-play');
+      });
+    } else {
+      markStart();
+    }
+  }
+
+  // ── 기기 내장: 본문 읽기 ─────────────────────────────────────────────
   function speakFrom(i) {
     if (!playing || paused) return;
     if (i >= items.length) {
@@ -166,7 +422,7 @@
         var err = ev && ev.error ? ev.error : 'error';
         if (err === 'interrupted' || err === 'canceled') return;
         errStreak++;
-        if (handlers.onError) { try { handlers.onError(err); } catch (e) {} }
+        emitError(err);
         if (errStreak >= 5) {
           stop();
           return;
@@ -179,25 +435,51 @@
       emit();
     } catch (e) {
       stop();
-      if (handlers.onError) { try { handlers.onError(String(e && e.message || e)); } catch (e2) {} }
+      emitError(String(e && e.message || e));
     }
   }
 
+  // ── 공개 제어 ────────────────────────────────────────────────────────
+  function isSupported() {
+    return engine === 'google' ? googleSupported : deviceSupported;
+  }
+
   function start(list, startIndex, opts) {
-    if (!supported) return false;
+    if (!isSupported()) return false;
     opts = opts || {};
     stopSilent();
     items = (list || []).filter(function (x) { return x && String(x.text || '').trim(); });
     if (!items.length) return false;
     idx = Math.max(0, Math.min(items.length - 1, startIndex || 0));
     playing = true; paused = false; errStreak = 0;
-    if (opts.rate) rate = Math.max(0.5, Math.min(2, opts.rate));
+    if (opts.rate) rate = clampRate(opts.rate);
+    chapterBook = opts.book != null ? opts.book : 0;
+    chapterNo = opts.chapter != null ? opts.chapter : 0;
     acquireWake();
     gen++;
+    var myGen = gen;
+
+    if (engine === 'google') {
+      if (!googleSupported) {
+        playing = false; paused = false; idx = -1;
+        releaseWake();
+        emit();
+        return false;
+      }
+      if (!apiKey) {
+        playing = false; paused = false; idx = -1;
+        releaseWake();
+        emit();
+        return false;
+      }
+      emit();
+      googlePlayFrom(idx);
+      return true;
+    }
+
     previewUtter = null;
     try { synth.cancel(); } catch (e) {}
     // cancel 직후 일부 브라우저에서 바로 speak 가 무시되는 문제 회피용 짧은 지연
-    var myGen = gen;
     setTimeout(function () {
       if (myGen === gen && playing && !paused) speakFrom(idx);
     }, 60);
@@ -208,6 +490,9 @@
   function stopSilent() {
     gen++;
     previewUtter = null;
+    prefetch = { key: '', promise: null };
+    stopAudio();
+    stopPreviewAudio();
     try { if (synth) synth.cancel(); } catch (e) {}
     playing = false; paused = false; idx = -1;
   }
@@ -221,9 +506,14 @@
   function pause() {
     if (!playing || paused) return;
     paused = true;
-    gen++;
-    previewUtter = null;
-    try { synth.cancel(); } catch (e) {}
+    if (engine === 'google') {
+      if (audio) { try { audio.pause(); } catch (e) {} }
+      // 진행 중인 합성 요청은 paused 검사에서 재생되지 않는다
+    } else {
+      gen++;
+      previewUtter = null;
+      try { synth.cancel(); } catch (e) {}
+    }
     releaseWake();
     emit();
   }
@@ -232,6 +522,19 @@
     if (!playing || !paused) return;
     paused = false;
     acquireWake();
+    if (engine === 'google') {
+      emit();
+      if (audio && audioVerse === idx) {
+        var pr = null;
+        try { pr = audio.play(); } catch (e) { googlePlayFrom(idx); return; }
+        if (pr && typeof pr.then === 'function') {
+          pr.catch(function () { if (playing && !paused && engine === 'google') googlePlayFrom(idx); });
+        }
+        return;
+      }
+      googlePlayFrom(idx);
+      return;
+    }
     gen++;
     var myGen = gen;
     var at = idx;
@@ -249,24 +552,68 @@
     if (!(r >= 0.5 && r <= 2)) return;
     var changed = r !== rate;
     rate = r;
-    if (changed && playing && !paused) {
-      // 듣는 중 배속을 바꾸면 현재 절부터 새 배속으로 다시 읽는다
-      gen++;
-      var myGen = gen, at = idx;
-      try { synth.cancel(); } catch (e) {}
-      setTimeout(function () { if (myGen === gen && playing && !paused) speakFrom(at); }, 60);
+    if (changed && playing) {
+      if (engine === 'google') {
+        // 재생 중인 절은 즉시 playbackRate 반영, 다음 절은 새 speakingRate로 합성(캐시 키도 배속 포함)
+        if (audio) { try { audio.playbackRate = clampRate(rate); } catch (e) {} }
+      } else if (!paused) {
+        // 듣는 중 배속을 바꾸면 현재 절부터 새 배속으로 다시 읽는다
+        gen++;
+        var myGen = gen, at = idx;
+        try { synth.cancel(); } catch (e) {}
+        setTimeout(function () { if (myGen === gen && playing && !paused) speakFrom(at); }, 60);
+      }
     }
     emit();
   }
 
   // ── 음성 미리 듣기 ───────────────────────────────────────────────────
-  function preview(voiceUri, previewRate) {
-    if (!supported) return false;
+  function preview(voiceUriOrName, previewRate) {
+    if (engine === 'google') {
+      if (!apiKey) return false;
+      var vname = (voiceUriOrName && /^ko-KR-/.test(String(voiceUriOrName))) ? String(voiceUriOrName) : googleVoice;
+      var r = clampRate(previewRate != null ? previewRate : 1.0);
+      try {
+        if (playing && !paused) pause();   // 본문 듣기 중이면 잠시 멈추고 미리 듣기
+        stopPreviewAudio();
+        var myGen = previewGen;
+        requestGoogleAudio(PREVIEW_TEXT, vname, r, apiKey).then(function (blob) {
+          if (myGen !== previewGen) return;
+          var url;
+          try { url = root.URL.createObjectURL(blob); } catch (e) { emitError('google-play'); return; }
+          previewUrl = url;
+          var a = null;
+          try { a = new root.Audio(); } catch (e) { a = null; }
+          if (!a) { try { a = root.document.createElement('audio'); } catch (e2) { a = null; } }
+          if (!a) { stopPreviewAudio(); emitError('google-play'); return; }
+          previewAudio = a;
+          try { a.src = url; } catch (e) {}
+          a.onended = function () { if (previewAudio === a) stopPreviewAudio(); };
+          a.onerror = function () {
+            if (previewAudio !== a || myGen !== previewGen) return;
+            stopPreviewAudio();
+            emitError('google-play');
+          };
+          var pr = null;
+          try { pr = a.play(); } catch (e) { stopPreviewAudio(); emitError('google-play'); return; }
+          if (pr && typeof pr.then === 'function') {
+            pr.catch(function () { if (previewAudio === a && myGen === previewGen) { stopPreviewAudio(); emitError('google-play'); } });
+          }
+        }, function (err) {
+          if (myGen !== previewGen) return;
+          emitError(googleErrorCode(err));
+        });
+        return true;
+      } catch (e) { return false; }
+    }
+
+    if (!deviceSupported) return false;
     try {
       if (playing && !paused) pause();   // 본문 듣기 중이면 잠시 멈추고 미리 듣기
+      stopPreviewAudio();
       previewUtter = null;
       try { synth.cancel(); } catch (e) {}
-      var u = makeUtterance(PREVIEW_TEXT, voiceUri || selectedVoiceURI, previewRate != null ? previewRate : 1.0);
+      var u = makeUtterance(PREVIEW_TEXT, voiceUriOrName || selectedVoiceURI, previewRate != null ? previewRate : 1.0);
       previewUtter = u;
       u.onstart = function () { errStreak = 0; };
       u.onend = function () { if (previewUtter === u) previewUtter = null; };
@@ -279,11 +626,26 @@
     } catch (e) { return false; }
   }
 
+  function errorMessage(code) {
+    code = String(code || '');
+    if (code === 'google-missing-key') return 'Google Cloud API 키를 먼저 입력해 주세요 (설정 → 소리 내어 읽기)';
+    if (code === 'google-http-400') return 'Google TTS 요청 오류(400) · API 키와 목소리·배속 설정을 확인해 주세요';
+    if (code === 'google-http-401' || code === 'google-http-403') {
+      return 'Google TTS 인증 오류(' + code.slice(-3) + ') · API 키 제한과 Text-to-Speech API 사용 설정을 확인해 주세요';
+    }
+    if (code === 'google-http-429') return 'Google TTS 무료 할당량을 초과했습니다(429) · 잠시 후 다시 시도하거나 기기 내장 음성으로 바꿔 주세요';
+    if (/^google-http-5/.test(code)) return 'Google TTS 서버 오류(' + code.slice(-3) + ') · 잠시 후 다시 시도해 주세요';
+    if (code === 'google-no-audio') return 'Google TTS가 음성을 반환하지 않았습니다 · 다시 시도해 주세요';
+    if (code === 'google-network') return 'Google TTS에 연결하지 못했습니다 · 인터넷 연결을 확인해 주세요';
+    if (code === 'google-play') return 'Google TTS 음성을 재생하지 못했습니다 · 다시 시도해 주세요';
+    return 'Google TTS 오류 · 잠시 후 다시 시도해 주세요';
+  }
+
   function current() { return { index: idx, item: items[idx] || null, total: items.length }; }
 
   function init(h) {
     handlers = h || {};
-    if (supported) {
+    if (deviceSupported) {
       bindVoices();
       refreshVoices();
       if (voices.length) emitVoices();
@@ -291,7 +653,9 @@
   }
 
   root.BTTS = {
-    isSupported: function () { return supported; },
+    isSupported: isSupported,
+    isDeviceSupported: function () { return deviceSupported; },
+    isGoogleSupported: function () { return googleSupported; },
     init: init,
     start: start,
     stop: stop,
@@ -304,11 +668,26 @@
     isPlaying: function () { return playing; },
     isPaused: function () { return paused; },
     items: function () { return items; },
-    // 음성(목소리) 선택
+    // 음성(목소리) 선택 — 기기 내장 음성
     getVoices: getVoices,
     refreshVoices: refreshVoices,
     setVoice: function (uri) { selectedVoiceURI = uri ? String(uri) : ''; },
     getVoice: function () { return selectedVoiceURI; },
+    // Google Cloud TTS 설정
+    setEngine: function (e) { if (e === 'device' || e === 'google') engine = e; },
+    getEngine: function () { return engine; },
+    setApiKey: function (k) { apiKey = k ? String(k).trim() : ''; },
+    getApiKey: function () { return apiKey; },
+    setGoogleVoice: function (n) {
+      if (!n) return;
+      n = String(n);
+      for (var i = 0; i < GOOGLE_VOICES.length; i++) if (GOOGLE_VOICES[i].name === n) { googleVoice = n; return; }
+    },
+    getGoogleVoice: function () { return googleVoice; },
+    GOOGLE_VOICES: GOOGLE_VOICES.slice(),
+    PREVIEW_TEXT: PREVIEW_TEXT,
+    errorMessage: errorMessage,
+    clearPrefetch: function () { prefetch = { key: '', promise: null }; },
     preview: preview
   };
 })(typeof window !== 'undefined' ? window : globalThis);

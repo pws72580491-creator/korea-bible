@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.1.0 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.2.0 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -8,11 +8,12 @@
   var Plan = window.BPlan;
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.1.0';
+  var APP_VERSION = '1.2.0';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
   var RATE_STEPS = [0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.5, 1.7, 2.0];  // 읽기 배속 0.6x~2.0x
+  var GOOGLE_DEFAULT_VOICE = 'ko-KR-Neural2-A';         // Google Cloud TTS 기본 한국어 목소리
   var AS_SPEEDS = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0];    // 자동 스크롤 속도 단계
   var AS_BASE_PX = 42;                                  // 자동 스크롤 1.0x 기준 초당 픽셀
   var HL_COLORS = ['yellow', 'green', 'blue', 'pink'];
@@ -29,6 +30,9 @@
     ttsAutoNext: true,
     ttsVoice: '',                  // 선택한 음성 voiceURI ('' = 자동)
     ttsAutoScroll: true,           // 듣기 중 현재 절 따라가기
+    ttsEngine: 'device',           // 'device' (기기 내장) | 'google' (Google Cloud AI 음성)
+    ttsGoogleVoice: 'ko-KR-Neural2-A', // Google Cloud TTS 한국어 목소리
+    ttsApiKey: '',                 // Google Cloud API 키 (localStorage에만 저장)
     autoScrollNext: false,         // 자동 스크롤: 장 끝 도달 시 다음 장으로
     autoScrollSpeed: 1.0,          // 자동 스크롤 속도 (0.5~3.0x)
     lastPos: { b: 1, c: 1 },
@@ -111,6 +115,9 @@
     if (typeof out.ttsAutoNext !== 'boolean') out.ttsAutoNext = true;
     if (typeof out.ttsVoice !== 'string') out.ttsVoice = '';
     if (typeof out.ttsAutoScroll !== 'boolean') out.ttsAutoScroll = true;
+    if (out.ttsEngine !== 'google') out.ttsEngine = 'device';
+    if (typeof out.ttsApiKey !== 'string') out.ttsApiKey = '';
+    if (!isValidGoogleVoice(out.ttsGoogleVoice)) out.ttsGoogleVoice = GOOGLE_DEFAULT_VOICE;
     if (typeof out.autoScrollNext !== 'boolean') out.autoScrollNext = false;
     if (!(out.autoScrollSpeed >= 0.5 && out.autoScrollSpeed <= 3)) out.autoScrollSpeed = 1.0;
     if (!out.lastPos || !(out.lastPos.b >= 1 && out.lastPos.b <= 66)) out.lastPos = { b: 1, c: 1 };
@@ -525,7 +532,15 @@
   // 소리 내어 읽기 (TTS)
   // ══════════════════════════════════════════════════════════════════
   function startTtsForChapter(startVerse) {
-    if (!TTS.isSupported()) { toast('이 브라우저에서는 소리 내어 읽기를 지원하지 않습니다.'); return; }
+    if (settings.ttsEngine === 'google') {
+      if (!String(settings.ttsApiKey || '').trim()) {
+        toast('Google Cloud API 키를 먼저 입력해 주세요 (설정 → 소리 내어 읽기)', 3200);
+        return;
+      }
+      if (!TTS.isGoogleSupported()) { toast('이 브라우저에서는 Google AI 음성 재생을 지원하지 않습니다.'); return; }
+    } else if (!TTS.isSupported()) {
+      toast('이 브라우저에서는 소리 내어 읽기를 지원하지 않습니다.'); return;
+    }
     if (!chapterVerses.length) { toast('읽을 본문이 없습니다.'); return; }
     stopAutoScroll();
     var idx = 0;
@@ -535,7 +550,7 @@
       }
     }
     ttsPos = { b: current.b, c: current.c };
-    var ok = TTS.start(chapterVerses, idx, { rate: settings.ttsRate });
+    var ok = TTS.start(chapterVerses, idx, { rate: settings.ttsRate, book: current.b, chapter: current.c });
     if (!ok) { ttsPos = null; toast('읽을 본문이 없습니다.'); return; }
     updateTtsBar();
   }
@@ -633,6 +648,15 @@
       onState: function () { updateTtsBar(); },
       onVoices: function () { refreshVoiceSelect(); },
       onError: function (err) {
+        if (err && /^google-/.test(String(err))) {
+          // Google Cloud TTS 오류(키 누락 · 400/403/429 · 네트워크 등) — 알기 쉬운 안내 후 깔끔히 정지
+          var msg = TTS.errorMessage ? TTS.errorMessage(err) : 'Google TTS 오류가 발생했습니다';
+          ttsPos = null;
+          updateTtsBar();
+          toast(msg, 4500);
+          console.warn('[Google TTS]', err);
+          return;
+        }
         if (err === 'not-allowed' || err === 'audio-busy' || err === 'synthesis-unavailable' || err === 'language-unavailable') {
           console.warn('[TTS]', err);
         }
@@ -1469,6 +1493,128 @@
     toast('미리 듣기 · ' + (cur ? cur.name : '자동 선택 음성'));
   }
 
+  // ── 음성 엔진 · Google Cloud AI 음성 설정 (v1.2.0) ──────────────────
+  function isValidGoogleVoice(name) {
+    var list = TTS.GOOGLE_VOICES || [];
+    for (var i = 0; i < list.length; i++) if (list[i].name === String(name || '')) return true;
+    return false;
+  }
+
+  function refreshGoogleVoiceSelect() {
+    var sel = $('st-google-voice');
+    if (!sel) return;
+    if (!sel.options.length) {
+      var list = TTS.GOOGLE_VOICES || [];
+      for (var i = 0; i < list.length; i++) {
+        var o = document.createElement('option');
+        o.value = list[i].name;
+        o.textContent = list[i].label;
+        sel.appendChild(o);
+      }
+    }
+    var want = isValidGoogleVoice(settings.ttsGoogleVoice) ? settings.ttsGoogleVoice : GOOGLE_DEFAULT_VOICE;
+    sel.value = want;
+    var cur = (TTS.GOOGLE_VOICES || []).filter(function (v) { return v.name === want; })[0];
+    var ghint = $('st-google-hint');
+    if (ghint) {
+      ghint.textContent = (cur ? '선택: ' + cur.label + ' · ' : '') +
+        'Google Cloud TTS API로 절 단위 합성해 재생합니다(인터넷 필요). 미리 듣기로 목소리를 확인한 뒤 본문 듣기를 시작하세요.';
+    }
+  }
+
+  function applyEngineUI() {
+    var eng = settings.ttsEngine === 'google' ? 'google' : 'device';
+    var seg = $('st-engine');
+    if (seg) {
+      var btns = seg.querySelectorAll('button');
+      for (var i = 0; i < btns.length; i++) btns[i].classList.toggle('active', btns[i].dataset.engine === eng);
+    }
+    var gbox = $('st-google-box'), dbox = $('st-device-box');
+    if (gbox) gbox.hidden = eng !== 'google';
+    if (dbox) dbox.hidden = eng === 'google';
+    var keyInput = $('st-google-key');
+    if (keyInput && document.activeElement !== keyInput) keyInput.value = settings.ttsApiKey || '';
+    refreshGoogleVoiceSelect();
+    if (eng === 'google') updateGoogleCacheCount();
+  }
+
+  function setTtsEngine(eng) {
+    if (eng !== 'device' && eng !== 'google') return;
+    if (settings.ttsEngine === eng) { applyEngineUI(); return; }
+    settings.ttsEngine = eng;
+    saveSettings();
+    if (TTS.isPlaying() || TTS.isPaused()) stopTts();
+    TTS.setEngine(eng);
+    applyEngineUI();
+    toast(eng === 'google' ? 'Google Cloud AI 음성으로 바꿨습니다' : '기기 내장 음성으로 바꿨습니다');
+  }
+
+  function setGoogleVoice(name) {
+    if (!isValidGoogleVoice(name)) return;
+    settings.ttsGoogleVoice = name;
+    saveSettings();
+    TTS.setGoogleVoice(name);
+    refreshGoogleVoiceSelect();
+    var cur = (TTS.GOOGLE_VOICES || []).filter(function (v) { return v.name === name; })[0];
+    toast('AI 목소리를 선택했습니다: ' + (cur ? cur.name : name));
+  }
+
+  function setGoogleApiKey(val) {
+    var k = String(val || '').trim();
+    if (settings.ttsApiKey === k) return;
+    settings.ttsApiKey = k;
+    saveSettings();
+    TTS.setApiKey(k);
+  }
+
+  function toggleGoogleKeyVisible() {
+    var inp = $('st-google-key');
+    var btn = $('st-google-key-toggle');
+    if (!inp) return;
+    var show = inp.type === 'password';
+    inp.type = show ? 'text' : 'password';
+    if (btn) {
+      btn.textContent = show ? '숨기기' : '보기';
+      btn.setAttribute('aria-label', show ? 'API 키 숨기기' : 'API 키 보기');
+      btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+      btn.classList.toggle('on', show);
+    }
+  }
+
+  function previewGoogleVoice() {
+    if (!TTS.isGoogleSupported()) { toast('이 브라우저에서는 Google AI 음성 재생을 지원하지 않습니다.'); return; }
+    if (!String(settings.ttsApiKey || '').trim()) { toast('Google Cloud API 키를 먼저 입력해 주세요'); return; }
+    var sel = $('st-google-voice');
+    var name = sel && sel.value ? sel.value : settings.ttsGoogleVoice;
+    if (!isValidGoogleVoice(name)) name = GOOGLE_DEFAULT_VOICE;
+    TTS.setGoogleVoice(name);
+    if (!TTS.preview(name, settings.ttsRate)) { toast('미리 듣기를 재생하지 못했습니다'); return; }
+    var cur = (TTS.GOOGLE_VOICES || []).filter(function (v) { return v.name === name; })[0];
+    toast('미리 듣기 · ' + (cur ? cur.name : name));
+  }
+
+  function updateGoogleCacheCount(after) {
+    var el = $('st-google-cache-count');
+    if (!el) return;
+    if (!Store.ttsCount) { el.textContent = '캐시를 사용할 수 없습니다'; return; }
+    Store.ttsCount().then(function (n) {
+      var num = Number(n) || 0;
+      el.textContent = '캐시된 절 ' + num + '개 / 최대 ' + (Store.TTS_MAX || 300) + '절';
+      if (typeof after === 'function') after(num);
+    }).catch(function () { el.textContent = '캐시된 절 0개'; });
+  }
+
+  function clearGoogleCache() {
+    if (!Store.ttsClear) { toast('캐시를 비울 수 없습니다'); return; }
+    Store.ttsClear().then(function () {
+      if (TTS.clearPrefetch) TTS.clearPrefetch();
+      updateGoogleCacheCount();
+      toast('AI 음성 캐시를 비웠습니다');
+    }).catch(function (err) {
+      toast('캐시를 비우지 못했습니다: ' + (err && err.message ? err.message : err));
+    });
+  }
+
   function syncSettingsUI() {
     renderFsUI();
     var lhBtns = $('st-lh').querySelectorAll('button');
@@ -1481,7 +1627,8 @@
     $('st-tts-autoscroll').checked = !!settings.ttsAutoScroll;
     $('st-as-next').checked = !!settings.autoScrollNext;
     refreshVoiceSelect();
-    if (!TTS.isSupported()) {
+    applyEngineUI();
+    if (settings.ttsEngine !== 'google' && !TTS.isSupported()) {
       $('st-tts-hint').textContent = '이 브라우저에서는 소리 내어 읽기(Web Speech API)를 지원하지 않습니다.';
     }
   }
@@ -1512,6 +1659,9 @@
         ttsAutoNext: settings.ttsAutoNext,
         ttsVoice: settings.ttsVoice,
         ttsAutoScroll: settings.ttsAutoScroll,
+        ttsEngine: settings.ttsEngine,
+        ttsGoogleVoice: settings.ttsGoogleVoice,
+        // ttsApiKey는 백업 파일에 포함하지 않는다 (키는 이 기기의 localStorage에만)
         autoScrollNext: settings.autoScrollNext,
         autoScrollSpeed: settings.autoScrollSpeed
       },
@@ -1588,6 +1738,8 @@
         if (typeof s.ttsAutoNext === 'boolean') settings.ttsAutoNext = s.ttsAutoNext;
         if (typeof s.ttsVoice === 'string') settings.ttsVoice = s.ttsVoice;
         if (typeof s.ttsAutoScroll === 'boolean') settings.ttsAutoScroll = s.ttsAutoScroll;
+        if (s.ttsEngine === 'google' || s.ttsEngine === 'device') settings.ttsEngine = s.ttsEngine;
+        if (isValidGoogleVoice(s.ttsGoogleVoice)) settings.ttsGoogleVoice = s.ttsGoogleVoice;
         if (typeof s.autoScrollNext === 'boolean') settings.autoScrollNext = s.autoScrollNext;
         if (s.autoScrollSpeed >= 0.5 && s.autoScrollSpeed <= 3) settings.autoScrollSpeed = Number(s.autoScrollSpeed);
       }
@@ -1597,6 +1749,9 @@
       saveSettings(); saveRead(); saveMarks();
       TTS.setRate(settings.ttsRate);
       TTS.setVoice(settings.ttsVoice);
+      TTS.setEngine(settings.ttsEngine);
+      TTS.setApiKey(settings.ttsApiKey);
+      TTS.setGoogleVoice(settings.ttsGoogleVoice);
       applyAppearance();
       syncSettingsUI();
       if (activeView === 'reader') renderReader({ keepScroll: true });
@@ -1822,6 +1977,17 @@
     });
     $('st-voice').addEventListener('change', function () { selectVoice(this.value); });
     $('st-voice-preview').addEventListener('click', previewVoice);
+    // Google Cloud AI 음성 설정 (v1.2.0)
+    $('st-engine').addEventListener('click', function (e) {
+      var btn = e.target.closest ? e.target.closest('button') : null;
+      if (btn && btn.dataset.engine) setTtsEngine(btn.dataset.engine);
+    });
+    $('st-google-key').addEventListener('input', function () { setGoogleApiKey(this.value); });
+    $('st-google-key').addEventListener('change', function () { setGoogleApiKey(this.value); });
+    $('st-google-key-toggle').addEventListener('click', toggleGoogleKeyVisible);
+    $('st-google-voice').addEventListener('change', function () { setGoogleVoice(this.value); });
+    $('st-google-preview').addEventListener('click', previewGoogleVoice);
+    $('st-google-cache-clear').addEventListener('click', clearGoogleCache);
     $('st-bible-import').addEventListener('click', function () { $('st-bible-file').click(); });
     $('st-bible-file').addEventListener('change', function () {
       var f = this.files && this.files[0];
@@ -1896,6 +2062,9 @@
     document.body.classList.add('reading-view');
     TTS.setRate(settings.ttsRate);
     TTS.setVoice(settings.ttsVoice);
+    TTS.setEngine(settings.ttsEngine);
+    TTS.setApiKey(settings.ttsApiKey);
+    TTS.setGoogleVoice(settings.ttsGoogleVoice);
     initTts();
     bindEvents();
     updateGlobalProgress();
