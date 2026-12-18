@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="개역한글 66권 전체와 통독표, 소리 듣기, 형광펜·북마크·메모, 내 성경 파일 불러오기를 담은 오프라인 성경 읽기 앱">
+  <meta name="theme-color" id="meta-theme" content="#fbfaf7">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="성경읽기">
+  <title>신구약 성경읽기</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="64x64" href="icons/favicon-64.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></symbol>
+  <symbol id="i-chev-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5l12 7.5-12 7.5z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3.2"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6.5C10 4.8 7 4.5 4 5v13c3-.5 6-.2 8 1.5 2-1.7 5-2 8-1.5V5c-3-.5-6-.2-8 1.5z"/><path d="M12 6.5V19.5"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3.5v3M16 3.5v3"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6.5 4h11a1 1 0 0 1 1 1v15.5L12 16.5l-6.5 4V5a1 1 0 0 1 1-1z"/></symbol>
+  <symbol id="i-mark" viewBox="0 0 24 24"><path d="M5 4h14v7l-7 9-7-9z"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5 10-11"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M7 7l1 13h8l1-13M10.5 10.5v6M13.5 10.5v6"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4v13H6z"/><path d="M14.5 3.5v4.5H19M9 12h7M9 15.5h5"/></symbol>
+  <symbol id="i-import" viewBox="0 0 24 24"><path d="M12 3.5v11M7.5 10.5L12 15l4.5-4.5M4.5 19.5h15"/></symbol>
+  <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8L12 3.5 16.5 8M4.5 19.5h15"/></symbol>
+</svg>
+
+<div id="app">
+  <header class="appbar" id="appbar">
+    <button class="icon-btn" id="btn-menu" aria-label="목차 열기" title="목차">
+      <svg class="ico"><use href="#i-list"/></svg>
+    </button>
+    <div class="appbar-center">
+      <div class="appbar-title" id="appbar-title">신구약 성경읽기</div>
+      <button class="trans-chip" id="btn-translation" title="번역본 바꾸기">
+        <span id="trans-chip-label">개역한글</span><span class="caret">▾</span>
+      </button>
+    </div>
+    <div class="appbar-actions">
+      <button class="icon-btn" id="btn-search-top" aria-label="검색" title="검색">
+        <svg class="ico"><use href="#i-search"/></svg>
+      </button>
+      <button class="icon-btn text-ico" id="btn-settings-top" aria-label="설정" title="설정">Aa</button>
+    </div>
+  </header>
+  <div class="progress-line" aria-hidden="true"><span id="global-progress"></span></div>
+
+  <main id="main">
+
+    <!-- ══ 읽기 ══ -->
+    <section class="view active" id="view-reader" data-view="reader" aria-label="성경 읽기">
+      <div class="reader-scroll" id="reader-scroll">
+        <article class="reader" id="reader" aria-live="polite"></article>
+        <div class="chapter-foot" id="chapter-foot">
+          <div class="chapter-nav">
+            <button class="nav-btn" id="btn-prev"><svg class="ico"><use href="#i-chev-left"/></svg><span>이전 장</span></button>
+            <button class="nav-btn listen-btn" id="btn-listen"><svg class="ico"><use href="#i-volume"/></svg><span>듣기</span></button>
+            <button class="nav-btn" id="btn-next"><span>다음 장</span><svg class="ico"><use href="#i-chev-right"/></svg></button>
+          </div>
+          <button class="read-toggle" id="btn-read-toggle" aria-pressed="false">
+            <span class="check"><svg class="ico"><use href="#i-check"/></svg></span>
+            <span id="read-toggle-label">이 장을 읽었어요</span>
+          </button>
+          <div class="foot-ref" id="foot-ref">개역한글 · 창세기 1장</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══ 목차 ══ -->
+    <section class="view" id="view-library" data-view="library" aria-label="성경 목차">
+      <div class="page">
+        <div class="page-head">
+          <h2>성경 목차</h2>
+          <p class="page-sub">책을 누르면 장을 고를 수 있습니다.</p>
+        </div>
+        <div class="card progress-card" id="library-progress"></div>
+        <button class="continue-btn" id="btn-continue"></button>
+        <div class="seg" id="lib-tabs" role="tablist" aria-label="구약 신약">
+          <button class="seg-btn active" data-t="OT" role="tab">구약 <small>39권</small></button>
+          <button class="seg-btn" data-t="NT" role="tab">신약 <small>27권</small></button>
+        </div>
+        <div id="library-list" class="book-list"></div>
+      </div>
+    </section>
+
+    <!-- ══ 365일 통독 ══ -->
+    <section class="view" id="view-plan" data-view="plan" aria-label="365일 통독표">
+      <div class="page">
+        <div class="page-head">
+          <h2>365일 통독표</h2>
+          <p class="page-sub">창세기부터 요한계시록까지 1,189장을 365일에 고르게 나눈 계획입니다.</p>
+        </div>
+        <div class="card plan-today" id="plan-today"></div>
+        <div class="card progress-card" id="plan-progress"></div>
+        <div class="plan-tools">
+          <span id="plan-start-label"></span>
+          <span class="plan-tools-btns">
+            <button class="link-btn" id="btn-plan-today">오늘 일차로</button>
+            <button class="link-btn" id="btn-plan-reset">오늘부터 다시 시작</button>
+          </span>
+        </div>
+        <div id="plan-list" class="plan-list"></div>
+      </div>
+    </section>
+
+    <!-- ══ 검색 ══ -->
+    <section class="view" id="view-search" data-view="search" aria-label="본문 검색">
+      <div class="page">
+        <div class="page-head">
+          <h2>본문 검색</h2>
+          <p class="page-sub" id="search-sub">개역한글 전체에서 찾습니다.</p>
+        </div>
+        <form class="search-bar" id="search-form" role="search">
+          <input id="search-input" type="search" placeholder="검색어 (예: 사랑, 평안, 처음)" autocomplete="off" enterkeyhint="search">
+          <button type="submit" class="primary-btn">검색</button>
+        </form>
+        <div class="search-filters">
+          <div class="seg small" id="search-testament">
+            <button type="button" data-t="ALL" class="active">전체</button>
+            <button type="button" data-t="OT">구약</button>
+            <button type="button" data-t="NT">신약</button>
+          </div>
+          <select id="search-book" aria-label="책 선택"></select>
+        </div>
+        <div class="search-info" id="search-info"></div>
+        <div id="search-results" class="search-results"></div>
+      </div>
+    </section>
+
+    <!-- ══ 보관함 ══ -->
+    <section class="view" id="view-marks" data-view="marks" aria-label="보관함">
+      <div class="page">
+        <div class="page-head">
+          <h2>보관함</h2>
+          <p class="page-sub">북마크·형광펜·묵상 메모를 모아 봅니다.</p>
+        </div>
+        <div class="seg" id="marks-tabs">
+          <button data-t="bm" class="active">북마크 <small id="cnt-bm">0</small></button>
+          <button data-t="hl">형광펜 <small id="cnt-hl">0</small></button>
+          <button data-t="note">메모 <small id="cnt-note">0</small></button>
+        </div>
+        <div id="marks-list" class="marks-list"></div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ══ 소리 듣기 바 ══ -->
+  <div class="tts-bar" id="tts-bar" hidden>
+    <div class="tts-info">
+      <div class="tts-title" id="tts-title">듣는 중</div>
+      <div class="tts-sub" id="tts-sub"></div>
+    </div>
+    <div class="tts-ctrls">
+      <button class="tts-btn" id="tts-pause" aria-label="일시정지"><svg class="ico"><use href="#i-pause"/></svg></button>
+      <button class="tts-btn" id="tts-stop" aria-label="정지"><svg class="ico"><use href="#i-stop"/></svg></button>
+      <button class="tts-rate" id="tts-rate" aria-label="배속">1.0x</button>
+    </div>
+  </div>
+
+  <!-- ══ 하단 내비게이션 ══ -->
+  <nav class="bottom-nav" id="bottom-nav" aria-label="주요 메뉴">
+    <button class="bn-btn active" data-view="reader"><svg class="ico"><use href="#i-book"/></svg><span>읽기</span></button>
+    <button class="bn-btn" data-view="library"><svg class="ico"><use href="#i-list"/></svg><span>목차</span></button>
+    <button class="bn-btn" data-view="plan"><svg class="ico"><use href="#i-calendar"/></svg><span>통독</span></button>
+    <button class="bn-btn" data-view="search"><svg class="ico"><use href="#i-search"/></svg><span>검색</span></button>
+    <button class="bn-btn" data-view="marks"><svg class="ico"><use href="#i-mark"/></svg><span>보관함</span></button>
+  </nav>
+</div>
+
+<!-- ══ 절 동작 시트 ══ -->
+<div class="overlay" id="verse-sheet" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="vs-ref">
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <div>
+        <div class="sheet-ref" id="vs-ref">창세기 1:1</div>
+        <div class="sheet-sub" id="vs-trans">개역한글</div>
+      </div>
+      <button class="icon-btn" id="vs-close" aria-label="닫기"><svg class="ico"><use href="#i-close"/></svg></button>
+    </div>
+    <p class="vs-preview" id="vs-preview"></p>
+    <div class="vs-section">
+      <div class="vs-label">형광펜</div>
+      <div class="swatches" id="vs-swatches">
+        <button class="swatch sw-yellow" data-hl="yellow" aria-label="노랑 형광펜"></button>
+        <button class="swatch sw-green" data-hl="green" aria-label="초록 형광펜"></button>
+        <button class="swatch sw-blue" data-hl="blue" aria-label="파랑 형광펜"></button>
+        <button class="swatch sw-pink" data-hl="pink" aria-label="분홍 형광펜"></button>
+        <button class="swatch sw-none" data-hl="" aria-label="형광펜 지우기">지우기</button>
+      </div>
+    </div>
+    <div class="vs-actions">
+      <button class="vs-act" id="vs-bm"><svg class="ico"><use href="#i-bookmark"/></svg><span id="vs-bm-label">북마크</span></button>
+      <button class="vs-act" id="vs-listen"><svg class="ico"><use href="#i-volume"/></svg><span>여기서 듣기</span></button>
+      <button class="vs-act" id="vs-copy"><svg class="ico"><use href="#i-copy"/></svg><span>복사</span></button>
+    </div>
+    <div class="vs-section">
+      <div class="vs-label">묵상 메모</div>
+      <textarea id="vs-note" rows="3" placeholder="이 절에 대한 짧은 묵상이나 메모를 적어 보세요."></textarea>
+      <div class="vs-note-row">
+        <span class="vs-note-hint" id="vs-note-status"></span>
+        <button class="primary-btn small" id="vs-note-save">메모 저장</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ══ 설정 시트 ══ -->
+<div class="overlay" id="settings-modal" hidden>
+  <div class="sheet tall" role="dialog" aria-modal="true" aria-labelledby="st-title">
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <h2 id="st-title">설정</h2>
+      <button class="icon-btn" id="st-close" aria-label="닫기"><svg class="ico"><use href="#i-close"/></svg></button>
+    </div>
+
+    <div class="st-group">
+      <div class="st-label">글자 크기 <span class="st-val" id="st-fs-val">18px</span></div>
+      <div class="fs-row">
+        <button class="step-btn" id="st-fs-down" aria-label="글자 작게">가−</button>
+        <div class="fs-scale" id="st-fs-dots"></div>
+        <button class="step-btn" id="st-fs-up" aria-label="글자 크게">가+</button>
+      </div>
+    </div>
+
+    <div class="st-group">
+      <div class="st-label">줄간격</div>
+      <div class="seg small" id="st-lh">
+        <button data-lh="1.5">좁게</button>
+        <button data-lh="1.7">1.7</button>
+        <button data-lh="1.9">1.9</button>
+        <button data-lh="2.1">2.1</button>
+        <button data-lh="2.3">넓게</button>
+      </div>
+    </div>
+
+    <div class="st-group">
+      <div class="st-label">테마</div>
+      <div class="seg small" id="st-theme">
+        <button data-theme="light">라이트</button>
+        <button data-theme="sepia">세피아</button>
+        <button data-theme="dark">다크</button>
+      </div>
+    </div>
+
+    <div class="st-group">
+      <div class="st-label">소리 내어 읽기</div>
+      <div class="st-line">
+        <span>배속</span>
+        <select id="st-rate" aria-label="읽기 배속">
+          <option value="0.8">0.8x</option>
+          <option value="0.9">0.9x</option>
+          <option value="1">1.0x</option>
+          <option value="1.1">1.1x</option>
+          <option value="1.2">1.2x</option>
+          <option value="1.3">1.3x</option>
+          <option value="1.5">1.5x</option>
+        </select>
+      </div>
+      <label class="switch-line">
+        <span>다음 장 자동 넘김</span>
+        <input type="checkbox" id="st-autonext" class="switch">
+      </label>
+      <p class="hint" id="st-tts-hint">읽는 동안에는 화면이 꺼지지 않도록 유지합니다. 기기·브라우저에 한국어 음성이 없으면 소리가 나지 않을 수 있습니다.</p>
+    </div>
+
+    <div class="st-group">
+      <div class="st-label">내 성경 불러오기</div>
+      <p class="hint">직접 소장한 성경 파일(JSON · TXT)을 불러오면 <b>이 기기(IndexedDB)에만</b> 저장되며 외부 서버로 전송되지 않습니다. 개역개정 등 저작권이 있는 번역본은 정당하게 소유·이용 권한이 있는 파일만 개인적으로 불러오세요.</p>
+      <input type="file" id="st-bible-file" accept=".json,.jsonl,.txt,.text,application/json,text/plain" hidden>
+      <button class="secondary-btn" id="st-bible-import"><svg class="ico"><use href="#i-import"/></svg> 성경 파일 선택 (JSON · TXT)</button>
+      <div class="import-result" id="st-import-result" hidden></div>
+      <div class="custom-list" id="st-custom-list"></div>
+    </div>
+
+    <div class="st-group">
+      <div class="st-label">백업 / 복원</div>
+      <p class="hint">읽음 기록·북마크·형광펜·메모·설정을 JSON 파일로 백업하거나 복원합니다. (불러온 성경 파일은 백업에 포함되지 않습니다.)</p>
+      <div class="btn-row">
+        <button class="secondary-btn" id="st-export"><svg class="ico"><use href="#i-export"/></svg> 백업 내보내기</button>
+        <button class="secondary-btn" id="st-import"><svg class="ico"><use href="#i-import"/></svg> 백업 불러오기</button>
+        <input type="file" id="st-backup-file" accept=".json,application/json" hidden>
+      </div>
+    </div>
+
+    <div class="st-group about">
+      <div class="st-label">정보</div>
+      <p class="hint">
+        <b>신구약 성경읽기 v1.0.0</b><br>
+        본문: 성경전서 개역한글판 (대한성서공회, 1961) — 저작재산권 보호기간 만료(Public Domain). 본문은 임의로 변경하지 않았습니다.<br>
+        데이터 출처: github.com/crizin/bible-db (holybible.or.kr 수집분)
+      </p>
+    </div>
+  </div>
+</div>
+
+<!-- ══ 번역본 선택 시트 ══ -->
+<div class="overlay" id="trans-modal" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="trans-title">
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <h2 id="trans-title">번역본</h2>
+      <button class="icon-btn" id="trans-close" aria-label="닫기"><svg class="ico"><use href="#i-close"/></svg></button>
+    </div>
+    <div id="trans-list" class="trans-list"></div>
+    <button class="secondary-btn full" id="trans-import"><svg class="ico"><use href="#i-import"/></svg> 내 성경 파일 불러오기</button>
+  </div>
+</div>
+
+<div id="loading" class="loading">
+  <div class="loading-inner">
+    <div class="loading-title">신구약 성경읽기</div>
+    <div class="loading-sub" id="loading-sub">성경 본문을 불러오는 중…</div>
+    <div class="spinner" aria-hidden="true"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<noscript><p style="padding:24px;text-align:center">이 앱은 자바스크립트가 필요합니다.</p></noscript>
+
+<script src="js/books.js" defer></script>
+<script src="js/store.js" defer></script>
+<script src="js/parser.js" defer></script>
+<script src="js/plan.js" defer></script>
+<script src="js/tts.js" defer></script>
+<script src="js/app.js" defer></script>
+</body>
+</html>
