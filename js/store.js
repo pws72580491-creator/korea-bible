@@ -1,4 +1,5 @@
-/* 저장소 계층 — 설정·읽음·표시(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용) */
+/* 저장소 계층 — 설정·읽음·표시·이어 듣기 위치(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
+   신구약 성경읽기 v1.3.1 */
 (function (root) {
   'use strict';
 
@@ -7,7 +8,8 @@
     read: 'kb.read.v1',
     marks: 'kb.marks.v1',
     plan: 'kb.plan.v1',
-    customMeta: 'kb.custom.meta.v1'
+    customMeta: 'kb.custom.meta.v1',
+    ttsResume: 'kb.ttsResume.v1'      // v1.3.1: 소리 듣기 이어 듣기 위치 { book, chapter, verse, ts }
   };
 
   var mem = {};
@@ -175,11 +177,32 @@
 
   function ttsPruneNow(max) { return ttsPrune(max || TTS_MAX); }
 
+  // ── 소리 듣기 이어 듣기 위치 (v1.3.1) ─────────────────────────────
+  // 마지막으로 듣던 절 { book, chapter, verse, ts } — localStorage 키 kb.ttsResume.v1
+  function getTtsResume() {
+    var v = load(KEYS.ttsResume, null);
+    if (!v || typeof v !== 'object') return null;
+    var book = parseInt(v.book, 10), chapter = parseInt(v.chapter, 10), verse = parseInt(v.verse, 10);
+    if (!(book >= 1 && book <= 66) || !(chapter >= 1) || !(verse >= 1)) return null;
+    return { book: book, chapter: chapter, verse: verse, ts: Number(v.ts) || 0 };
+  }
+  function setTtsResume(pos) {
+    if (!pos) return false;
+    var book = parseInt(pos.book, 10), chapter = parseInt(pos.chapter, 10), verse = parseInt(pos.verse, 10);
+    if (!(book >= 1 && book <= 66) || !(chapter >= 1) || !(verse >= 1)) return false;
+    return save(KEYS.ttsResume, { book: book, chapter: chapter, verse: verse, ts: Number(pos.ts) || Date.now() });
+  }
+  function clearTtsResume() { remove(KEYS.ttsResume); }
+
   root.BStore = {
     KEYS: KEYS,
     load: load,
     save: save,
     remove: remove,
+    // 이어 듣기 위치 (localStorage kb.ttsResume.v1)
+    getTtsResume: getTtsResume,
+    setTtsResume: setTtsResume,
+    clearTtsResume: clearTtsResume,
     putBible: putBible,
     getBible: getBible,
     deleteBible: deleteBible,

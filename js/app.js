@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.3.0 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.3.1 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -8,7 +8,7 @@
   var Plan = window.BPlan;
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.3.0';
+  var APP_VERSION = '1.3.1';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -538,16 +538,16 @@
     if (settings.ttsEngine === 'google') {
       if (!String(settings.ttsApiKey || '').trim()) {
         toast('Google Cloud API 키를 먼저 입력해 주세요 (설정 → 소리 내어 읽기)', 3200);
-        return;
+        return false;
       }
-      if (!TTS.isGoogleSupported()) { toast('이 브라우저에서는 Google AI 음성 재생을 지원하지 않습니다.'); return; }
+      if (!TTS.isGoogleSupported()) { toast('이 브라우저에서는 Google AI 음성 재생을 지원하지 않습니다.'); return false; }
     } else if (settings.ttsEngine === 'edge') {
       // 무료 AI 음성 — 카드·API 키 없이 바로 재생 (인터넷 연결만 필요)
-      if (!TTS.isEdgeSupported()) { toast('이 브라우저에서는 무료 AI 음성 재생을 지원하지 않습니다.'); return; }
+      if (!TTS.isEdgeSupported()) { toast('이 브라우저에서는 무료 AI 음성 재생을 지원하지 않습니다.'); return false; }
     } else if (!TTS.isSupported()) {
-      toast('이 브라우저에서는 소리 내어 읽기를 지원하지 않습니다.'); return;
+      toast('이 브라우저에서는 소리 내어 읽기를 지원하지 않습니다.'); return false;
     }
-    if (!chapterVerses.length) { toast('읽을 본문이 없습니다.'); return; }
+    if (!chapterVerses.length) { toast('읽을 본문이 없습니다.'); return false; }
     stopAutoScroll();
     var idx = 0;
     if (startVerse) {
@@ -557,8 +557,9 @@
     }
     ttsPos = { b: current.b, c: current.c };
     var ok = TTS.start(chapterVerses, idx, { rate: settings.ttsRate, book: current.b, chapter: current.c });
-    if (!ok) { ttsPos = null; toast('읽을 본문이 없습니다.'); return; }
+    if (!ok) { ttsPos = null; toast('읽을 본문이 없습니다.'); return false; }
     updateTtsBar();
+    return true;
   }
 
   function startTtsFromVerse(v) {
@@ -566,8 +567,55 @@
     startTtsForChapter(v);
   }
 
+  // ── 이어 듣기 (v1.3.1) ──────────────────────────────────────────────
+  // 마지막으로 듣던 절을 기억해 두었다가, 같은 장에서 듣기를 다시 누르면 그 절부터 이어 듣는다.
+  function saveTtsPosition() {
+    if (!Store.setTtsResume || !ttsPos) return;
+    var cur = TTS.current();
+    if (!cur || !cur.item) return;
+    Store.setTtsResume({ book: ttsPos.b, chapter: ttsPos.c, verse: cur.item.v, ts: Date.now() });
+  }
+
+  // 저장된 이어 듣기 위치가 지금 보고 있는 장과 같고, 실제 있는 절이며 2절 이상이면 그 절 번호를 돌려준다
+  function resumeVerseFor(b, c) {
+    if (!Store.getTtsResume) return 0;
+    var r = Store.getTtsResume();
+    if (!r || r.book !== b || r.chapter !== c) return 0;
+    if (!(r.verse > 1)) return 0;
+    for (var i = 0; i < chapterVerses.length; i++) {
+      if (chapterVerses[i].v === r.verse) return r.verse;
+    }
+    return 0;
+  }
+
+  function clearTtsResumeFor(b, c) {
+    if (!Store.clearTtsResume) return;
+    var r = Store.getTtsResume ? Store.getTtsResume() : null;
+    if (!r || (r.book === b && r.chapter === c)) Store.clearTtsResume();
+  }
+
+  // 상단·하단 듣기 버튼: 이어 듣기 위치가 있으면 그 절부터, 없으면 1절부터
+  function startTtsFromListenButton() {
+    var verse = resumeVerseFor(current.b, current.c);
+    var ok = startTtsForChapter(verse);
+    if (ok && verse > 1) toast(verse + '절부터 이어서 듣습니다');
+    return ok;
+  }
+
+  // 듣기 바 「1절」 버튼: 지금 듣던 장을 1절부터 다시 시작
+  function restartTtsFromFirst() {
+    if (!TTS.isPlaying() && !TTS.isPaused()) return;
+    var pos = ttsPos || current;
+    if (pos.b !== current.b || pos.c !== current.c) openChapter(pos.b, pos.c, { keepTts: true });
+    if (Store.clearTtsResume) Store.clearTtsResume();
+    if (startTtsForChapter(0)) toast('1절부터 다시 듣습니다');
+  }
+
   function stopTts() {
-    if (TTS.isPlaying() || TTS.isPaused()) TTS.stop();
+    if (TTS.isPlaying() || TTS.isPaused()) {
+      saveTtsPosition();   // 정지 직전의 마지막 절을 이어 듣기 위치로 유지 (v1.3.1)
+      TTS.stop();
+    }
     ttsPos = null;
     updateTtsBar();
   }
@@ -672,6 +720,8 @@
         if (!ttsPos) { updateTtsBar(); return; }
         var from = ttsPos;
         if (!settings.ttsAutoNext) {
+          // 한 장을 끝까지 다 들었으면 이어 듣기 위치를 지운다 (다음엔 1절부터) — v1.3.1
+          clearTtsResumeFor(from.b, from.c);
           ttsPos = null;
           updateTtsBar();
           toast('이 장을 다 읽었습니다');
@@ -681,13 +731,18 @@
         var tries = 0;
         while (next && tries < 5 && !activeHasChapter(next.b, next.c)) { next = adjacent(next.b, next.c, 1); tries++; }
         if (!next) {
+          clearTtsResumeFor(from.b, from.c);
           ttsPos = null;
           updateTtsBar();
           toast('마지막 장까지 다 읽었습니다');
           return;
         }
         openChapter(next.b, next.c, { keepTts: true });
-        if (chapterVerses.length) startTtsForChapter(0);
+        if (chapterVerses.length) {
+          // 자동 넘김으로 다음 장 1절이 시작되면 이어 듣기 위치도 새 장 1절로 갱신된다
+          if (Store.setTtsResume) Store.setTtsResume({ book: next.b, chapter: next.c, verse: 1, ts: Date.now() });
+          startTtsForChapter(0);
+        }
         else { ttsPos = null; updateTtsBar(); }
       }
     });
@@ -1856,7 +1911,7 @@
         TTS.toggle();
         return;
       }
-      startTtsForChapter(0);
+      startTtsFromListenButton();
     });
     // 상단 바 듣기 버튼 — 스크롤하지 않고 바로 현재 장 재생/일시정지
     $('btn-listen-top').addEventListener('click', function () {
@@ -1868,7 +1923,7 @@
         TTS.toggle();
         return;
       }
-      startTtsForChapter(0);
+      startTtsFromListenButton();
     });
 
     // 자동 스크롤 (소리 없이 읽기)
@@ -1944,6 +1999,7 @@
     $('vs-note-save').addEventListener('click', function () { commitSheetNote(false); });
 
     // TTS 바
+    $('tts-restart').addEventListener('click', function () { restartTtsFromFirst(); });
     $('tts-pause').addEventListener('click', function () { TTS.toggle(); });
     $('tts-stop').addEventListener('click', function () { stopTts(); });
     $('tts-rate').addEventListener('click', function () { stepRate(1); });

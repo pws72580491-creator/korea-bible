@@ -1,7 +1,8 @@
 /* 소리 내어 읽기 — 기기 내장 Web Speech API(TTS) + 무료 AI 음성(Edge TTS 중계 Worker) + Google Cloud Text-to-Speech API + WakeLock
    - 음성 엔진: 'device' (기기 내장 · 오프라인) / 'edge' (무료 AI 음성 · 카드·API 키 불필요 · 온라인) / 'google' (Google Cloud AI 음성 · 온라인)
    - AI 음성(edge·google) 모드: 절 단위 합성(MP3) → IndexedDB 캐시(LRU 300절) → Audio 재생, 다음 절 1개 선요청(prefetch)
-   신구약 성경읽기 v1.3.0 */
+   - v1.3.1: 절이 시작될 때마다 이어 듣기 위치(BStore.setTtsResume → localStorage kb.ttsResume.v1)를 저장
+   신구약 성경읽기 v1.3.1 */
 (function (root) {
   'use strict';
 
@@ -65,6 +66,16 @@
     return Math.max(0.5, Math.min(2, r));
   }
   function hasBStore() { return !!(root.BStore && typeof root.BStore.ttsGet === 'function'); }
+
+  // v1.3.1: 절이 시작될 때마다 이어 듣기 위치를 저장한다 (책·장은 start()의 opts로 받은 값)
+  function noteResume(item) {
+    if (!item || !(item.v >= 1)) return;
+    try {
+      if (root.BStore && typeof root.BStore.setTtsResume === 'function') {
+        root.BStore.setTtsResume({ book: chapterBook, chapter: chapterNo, verse: item.v, ts: Date.now() });
+      }
+    } catch (e) {}
+  }
   function isCloud() { return engine === 'edge' || engine === 'google'; }
   function isValidEdgeVoice(n) {
     for (var i = 0; i < EDGE_VOICES.length; i++) if (EDGE_VOICES[i].name === String(n || '')) return true;
@@ -451,6 +462,7 @@
       if (!playing || paused) return;
       started = true;
       errStreak = 0;
+      noteResume(item);
       emit();
       if (handlers.onVerse) { try { handlers.onVerse(i, item); } catch (e) {} }
     }
@@ -501,6 +513,7 @@
       u.onstart = function () {
         if (myGen !== gen) return;
         errStreak = 0;
+        noteResume(items[i]);
         emit();
         if (handlers.onVerse) { try { handlers.onVerse(i, items[i]); } catch (e) {} }
       };
