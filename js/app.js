@@ -1,0 +1,1654 @@
+/* 신구약 성경읽기 v1.0.0 — app.js (UI 컨트롤러) */
+(function () {
+  'use strict';
+
+  var BM = window.BookMeta;
+  var Store = window.BStore;
+  var Parser = window.BParser;
+  var Plan = window.BPlan;
+  var TTS = window.BTTS;
+
+  var APP_VERSION = '1.0.0';
+  var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
+  var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
+  var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
+  var RATE_STEPS = [0.8, 1.0, 1.2, 1.5];
+  var HL_COLORS = ['yellow', 'green', 'blue', 'pink'];
+  var VIEW_TITLES = { library: '성경 목차', plan: '365일 통독표', search: '본문 검색', marks: '보관함' };
+  var SEARCH_LIMIT = 150;
+
+  var DEFAULTS = {
+    translation: 'krv',            // 'krv' | 'custom'
+    activeCustomId: null,
+    fontSize: 18,
+    lineHeight: 1.9,
+    theme: 'light',
+    ttsRate: 1.0,
+    ttsAutoNext: true,
+    lastPos: { b: 1, c: 1 },
+    planStart: null
+  };
+
+  var settings = loadSettings();
+  var readMap = Store.load(Store.KEYS.read, {}) || {};
+  var marksMap = Store.load(Store.KEYS.marks, {}) || {};
+  var customMeta = Store.load(Store.KEYS.customMeta, []) || [];
+  if (!Array.isArray(customMeta)) customMeta = [];
+  if (!settings.planStart) { settings.planStart = Plan.todayStr(); saveSettings(); }
+
+  var KRV = null;                 // { books:[{id,code,name,abbr,testament,chapters}] }
+  var canonicalChapters = [];     // [{b,c}] 1189
+  var totals = { ot: 0, nt: 0, all: 0 };
+  var planDays = null;
+
+  var current = { b: 1, c: 1 };
+  var activeView = 'reader';
+  var customCache = {};           // id → { id, name, books, byId }
+  var chapterVerses = [];         // 현재 장 [{v, text}]
+  var selectedVerse = 0;
+  var sheetNoteDirty = false;
+
+  var libTestament = 'OT';
+  var openBookId = 0;
+  var marksTab = 'bm';
+
+  var searchState = { q: '', testament: 'ALL', book: 0, results: [], total: 0 };
+  var ttsPos = null;              // { b, c } — 지금 읽고 있는 장
+
+  // ══════════════════════════════════════════════════════════════════
+  // 유틸
+  // ══════════════════════════════════════════════════════════════════
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function svgIcon(name, cls) {
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'ico' + (cls ? ' ' + cls : ''));
+    var use = document.createElementNS(ns, 'use');
+    use.setAttribute('href', '#i-' + name);
+    svg.appendChild(use);
+    return svg;
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (ch) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch];
+    });
+  }
+  function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function fmtDate(ts) {
+    var d = new Date(ts);
+    return d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate());
+  }
+  function saveSettings() { Store.save(Store.KEYS.settings, settings); }
+  function saveRead() { Store.save(Store.KEYS.read, readMap); }
+  function saveMarks() { Store.save(Store.KEYS.marks, marksMap); }
+  function saveCustomMeta() { Store.save(Store.KEYS.customMeta, customMeta); }
+
+  function loadSettings() {
+    var s = Store.load(Store.KEYS.settings, {}) || {};
+    var out = {};
+    Object.keys(DEFAULTS).forEach(function (k) {
+      out[k] = s[k] !== undefined && s[k] !== null ? s[k] : DEFAULTS[k];
+    });
+    if (!(out.fontSize >= FS_STEPS[0] && out.fontSize <= FS_STEPS[FS_STEPS.length - 1])) out.fontSize = 18;
+    if (LH_STEPS.indexOf(Number(out.lineHeight)) === -1) out.lineHeight = 1.9;
+    out.lineHeight = Number(out.lineHeight);
+    if (!THEME_COLORS[out.theme]) out.theme = 'light';
+    if (!(out.ttsRate >= 0.5 && out.ttsRate <= 2)) out.ttsRate = 1.0;
+    if (!out.lastPos || !(out.lastPos.b >= 1 && out.lastPos.b <= 66)) out.lastPos = { b: 1, c: 1 };
+    if (out.translation !== 'custom') out.translation = 'krv';
+    return out;
+  }
+
+  var toastTimer = null;
+  function toast(msg, ms) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.hidden = true; }, ms || 2200);
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 번역본 · 본문 접근
+  // ══════════════════════════════════════════════════════════════════
+  function isKrv() { return settings.translation !== 'custom' || !settings.activeCustomId; }
+  function activeTranslationName() {
+    if (isKrv()) return '개역한글';
+    var rec = customCache[settings.activeCustomId];
+    if (rec) return rec.name;
+    var meta = customMeta.filter(function (m) { return m.id === settings.activeCustomId; })[0];
+    return meta ? meta.name : '내 번역본';
+  }
+  function currentlyCustomId() { return isKrv() ? null : settings.activeCustomId; }
+
+  function prepRecord(rec) {
+    rec.byId = {};
+    (rec.books || []).forEach(function (b) { rec.byId[b.id] = b; });
+    return rec;
+  }
+
+  function loadCustom(id) {
+    return new Promise(function (resolve, reject) {
+      if (customCache[id]) { resolve(customCache[id]); return; }
+      Store.getBible(id).then(function (rec) {
+        if (!rec) { reject(new Error('저장된 번역본을 찾지 못했습니다.')); return; }
+        customCache[id] = prepRecord(rec);
+        resolve(customCache[id]);
+      }).catch(reject);
+    });
+  }
+
+  function getChapterTexts(b, c) {
+    if (isKrv()) {
+      var bk = KRV.books[b - 1];
+      return bk ? bk.chapters[c - 1] || null : null;
+    }
+    var rec = customCache[settings.activeCustomId];
+    if (!rec) return null;
+    var cb = rec.byId[b];
+    return cb ? (cb.chapters[c - 1] || null) : null;
+  }
+  function activeHasChapter(b, c) {
+    var t = getChapterTexts(b, c);
+    if (!t) return false;
+    for (var i = 0; i < t.length; i++) if (t[i]) return true;
+    return false;
+  }
+  function canonicalCount(b) { var bk = KRV.books[b - 1]; return bk ? bk.chapters.length : 0; }
+  function bookName(b) { return BM.BY_ID[b] ? BM.BY_ID[b].name : ('책 ' + b); }
+  function refStr(b, c, v) { return bookName(b) + ' ' + c + (v ? ':' + v : '') + (v ? '절' : '장'); }
+  function shortRef(b, c, v) { return bookName(b) + ' ' + c + ':' + v; }
+
+  function adjacent(b, c, delta) {
+    var i = chapterIndex(b, c);
+    if (i < 0) return null;
+    var j = i + delta;
+    if (j < 0 || j >= canonicalChapters.length) return null;
+    return canonicalChapters[j];
+  }
+  function chapterIndex(b, c) {
+    var bk = KRV.books[b - 1]; if (!bk) return -1;
+    var base = 0;
+    for (var i = 0; i < b - 1; i++) base += KRV.books[i].chapters.length;
+    if (c < 1 || c > bk.chapters.length) return -1;
+    return base + c - 1;
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 읽음 기록 · 진행률
+  // ══════════════════════════════════════════════════════════════════
+  function rkey(b, c) { return b + ':' + c; }
+  function isRead(b, c) { return !!readMap[rkey(b, c)]; }
+  function setReadFlag(b, c, val) {
+    if (val) readMap[rkey(b, c)] = Date.now(); else delete readMap[rkey(b, c)];
+  }
+  function computeProgress() {
+    if (!KRV) return { ot: 0, nt: 0, all: 0, otTotal: 0, ntTotal: 0, total: 0 };
+    var ot = 0, nt = 0;
+    Object.keys(readMap).forEach(function (k) {
+      if (!readMap[k]) return;
+      var p = k.split(':'); var b = +p[0], c = +p[1];
+      if (!(b >= 1 && b <= 66)) return;
+      var max = canonicalCount(b);
+      if (!(c >= 1 && c <= max)) return;
+      if (b <= 39) ot++; else nt++;
+    });
+    return { ot: ot, nt: nt, all: ot + nt, otTotal: totals.ot, ntTotal: totals.nt, total: totals.all };
+  }
+  function pct(n, d) { return d ? Math.round(n / d * 1000) / 10 : 0; }
+
+  function updateGlobalProgress() {
+    if (!KRV) return;
+    var p = computeProgress();
+    var pc = pct(p.all, p.total);
+    $('global-progress').style.width = pc + '%';
+    var bar = $('global-progress').parentElement;
+    bar.setAttribute('title', '통독 ' + p.all + ' / ' + p.total + '장 (' + pc + '%)');
+  }
+
+  function progressCardHTML(title) {
+    var p = computeProgress();
+    function row(cls, name, n, total) {
+      var pc = pct(n, total);
+      return '<div class="pg-row ' + cls + '"><span class="pg-name">' + name + '</span>' +
+        '<div class="pg-bar"><span class="pg-fill" style="width:' + pc + '%"></span></div>' +
+        '<span class="pg-num">' + n + ' / ' + total + '장 (' + pc + '%)</span></div>';
+    }
+    return '<div class="pc-title">' + esc(title) + '</div>' +
+      row('ot', '구약', p.ot, p.otTotal) +
+      row('nt', '신약', p.nt, p.ntTotal) +
+      row('all', '전체', p.all, p.total);
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 테마 · 글자 크기 · 줄간격 적용
+  // ══════════════════════════════════════════════════════════════════
+  function applyAppearance() {
+    document.documentElement.setAttribute('data-theme', settings.theme);
+    document.documentElement.style.setProperty('--fs', settings.fontSize + 'px');
+    document.documentElement.style.setProperty('--lh', String(settings.lineHeight));
+    var meta = $('meta-theme');
+    if (meta) meta.setAttribute('content', THEME_COLORS[settings.theme] || '#fbfaf6');
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 뷰 전환 · 앱바
+  // ══════════════════════════════════════════════════════════════════
+  function showView(name) {
+    if (!VIEW_TITLES[name] && name !== 'reader') name = 'reader';
+    activeView = name;
+    var views = document.querySelectorAll('.view');
+    for (var i = 0; i < views.length; i++) views[i].classList.toggle('active', views[i].dataset.view === name);
+    var bns = document.querySelectorAll('.bn-btn');
+    for (var j = 0; j < bns.length; j++) bns[j].classList.toggle('active', bns[j].dataset.view === name);
+    if (name === 'library') renderLibrary();
+    else if (name === 'plan') renderPlan();
+    else if (name === 'search') { updateSearchSub(); populateSearchBooks(); }
+    else if (name === 'marks') renderMarks();
+    updateAppbar();
+  }
+
+  function updateAppbar() {
+    var title;
+    if (activeView === 'reader') title = bookName(current.b) + ' ' + current.c + '장';
+    else title = VIEW_TITLES[activeView] || '신구약 성경읽기';
+    $('appbar-title').textContent = title;
+    $('trans-chip-label').textContent = activeTranslationName();
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 읽기 화면
+  // ══════════════════════════════════════════════════════════════════
+  function vkey(b, c, v) { return b + ':' + c + ':' + v; }
+  function getMark(b, c, v) { return marksMap[vkey(b, c, v)] || null; }
+
+  function applyMarkToEl(e, b, c, v) {
+    var m = getMark(b, c, v);
+    e.classList.remove('hl-yellow', 'hl-green', 'hl-blue', 'hl-pink');
+    var flags = e.querySelector('.vflags');
+    flags.textContent = '';
+    if (m) {
+      if (m.hl && HL_COLORS.indexOf(m.hl) >= 0) e.classList.add('hl-' + m.hl);
+      if (m.bm) flags.appendChild(svgIcon('bookmark', 'flag-bm'));
+      if (m.note) flags.appendChild(svgIcon('note', 'flag-note'));
+    }
+    flags.hidden = !(m && (m.bm || m.note));
+    var old = e.querySelector('.vnote');
+    if (old) old.remove();
+    if (m && m.note) {
+      var n = el('span', 'vnote', m.note);
+      e.appendChild(n);
+    }
+  }
+
+  function refreshVerseEl(b, c, v) {
+    if (b !== current.b || c !== current.c) return;
+    var e = document.getElementById('verse-' + b + '-' + c + '-' + v);
+    if (e) applyMarkToEl(e, b, c, v);
+  }
+
+  function renderReader(opts) {
+    opts = opts || {};
+    var b = current.b, c = current.c;
+    var article = $('reader');
+    article.textContent = '';
+    var scrollBox = $('reader-scroll');
+
+    var texts = getChapterTexts(b, c);
+    var hasAny = activeHasChapter(b, c);
+
+    // 표제
+    var head = el('header', 'chapter-head');
+    head.appendChild(el('div', 'chapter-book', bookName(b)));
+    head.appendChild(el('h1', 'chapter-title', c + '장'));
+    var count = 0;
+    if (hasAny) { for (var k = 0; k < texts.length; k++) if (texts[k]) count++; }
+    head.appendChild(el('div', 'chapter-meta', activeTranslationName() + (hasAny ? ' · ' + count + '절' : '')));
+    head.appendChild(el('div', 'chapter-rule'));
+    article.appendChild(head);
+
+    chapterVerses = [];
+    if (!hasAny) {
+      var nc = el('div', 'notice-card');
+      nc.appendChild(el('div', 'nc-title', '이 장의 본문이 없습니다'));
+      nc.appendChild(el('div', 'nc-msg',
+        '「' + activeTranslationName() + '」에는 ' + bookName(b) + ' ' + c + '장 본문이 들어 있지 않습니다.' +
+        (isKrv() ? '' : '\n기본 개역한글에는 이 장이 있습니다.')));
+      var btn = el('button', 'primary-btn', isKrv() ? '다른 장 보기' : '개역한글에서 보기');
+      btn.type = 'button';
+      btn.addEventListener('click', function () {
+        if (isKrv()) showView('library');
+        else setTranslation('krv');
+      });
+      nc.appendChild(btn);
+      article.appendChild(nc);
+    } else {
+      var frag = document.createDocumentFragment();
+      for (var i = 0; i < texts.length; i++) {
+        var t = texts[i];
+        if (!t) continue;
+        var v = i + 1;
+        chapterVerses.push({ v: v, text: t });
+        var ve = el('div', 'verse');
+        ve.id = 'verse-' + b + '-' + c + '-' + v;
+        ve.dataset.v = String(v);
+        ve.setAttribute('role', 'button');
+        ve.setAttribute('tabindex', '0');
+        ve.setAttribute('aria-label', v + '절');
+        ve.appendChild(el('span', 'vnum', String(v)));
+        var flags = el('span', 'vflags');
+        flags.hidden = true;
+        ve.appendChild(flags);
+        ve.appendChild(el('span', 'vtext', t));
+        applyMarkToEl(ve, b, c, v);
+        (function (vv) {
+          ve.addEventListener('click', function () { openVerseSheet(vv); });
+          ve.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openVerseSheet(vv); }
+          });
+        })(v);
+        frag.appendChild(ve);
+      }
+      article.appendChild(frag);
+    }
+
+    updateFooter();
+    updateAppbar();
+    updateGlobalProgress();
+
+    // 스크롤 위치 · 대상 절로 이동
+    if (opts.verse) {
+      var target = document.getElementById('verse-' + b + '-' + c + '-' + opts.verse);
+      if (target) {
+        requestAnimationFrame(function () {
+          target.scrollIntoView({ block: 'center' });
+          target.classList.add('target-flash');
+          setTimeout(function () { target.classList.remove('target-flash'); }, 1900);
+        });
+      } else {
+        scrollBox.scrollTop = 0;
+      }
+    } else if (opts.keepScroll !== true) {
+      scrollBox.scrollTop = 0;
+    }
+
+    // 소리 듣기 중 같은 장을 다시 그린 경우 현재 절 표시 복원
+    if (TTS.isPlaying() && ttsPos && ttsPos.b === b && ttsPos.c === c) {
+      var cur = TTS.current();
+      if (cur && cur.item) {
+        var ce = document.getElementById('verse-' + b + '-' + c + '-' + cur.item.v);
+        if (ce) ce.classList.add('tts-current');
+      }
+    }
+    updateListenButtons();
+  }
+
+  function updateFooter() {
+    var b = current.b, c = current.c;
+    var prev = adjacent(b, c, -1), next = adjacent(b, c, 1);
+    var bp = $('btn-prev'), bn = $('btn-next');
+    bp.disabled = !prev;
+    bn.disabled = !next;
+    var read = isRead(b, c);
+    $('btn-read-toggle').setAttribute('aria-pressed', read ? 'true' : 'false');
+    $('read-toggle-label').textContent = read ? '읽음 완료' : '이 장을 읽었어요';
+    $('foot-ref').textContent = activeTranslationName() + ' · ' + bookName(b) + ' ' + c + '장' +
+      (next ? '' : ' · 마지막 장');
+  }
+
+  function openChapter(b, c, opts) {
+    opts = opts || {};
+    if (!KRV) return;
+    b = clamp(parseInt(b, 10) || 1, 1, 66);
+    c = clamp(parseInt(c, 10) || 1, 1, canonicalCount(b));
+    if (!opts.keepTts) stopTts();
+    closeVerseSheet(true);
+    current = { b: b, c: c };
+    settings.lastPos = { b: b, c: c };
+    saveSettings();
+    if (activeView !== 'reader') showView('reader');
+    else updateAppbar();
+    renderReader(opts);
+    if (opts.push !== false) {
+      try { history.pushState({ b: b, c: c }, '', '#' + b + '-' + c); } catch (e) {}
+    }
+  }
+
+  function toggleReadCurrent() {
+    var b = current.b, c = current.c;
+    var val = !isRead(b, c);
+    setReadFlag(b, c, val);
+    saveRead();
+    updateFooter();
+    updateGlobalProgress();
+    if (activeView === 'library') renderLibrary();
+    if (activeView === 'plan') renderPlan();
+    toast(val ? '「' + bookName(b) + ' ' + c + '장」 읽음으로 표시했습니다' : '읽음 표시를 해제했습니다');
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 절 동작 시트 (형광펜 · 북마크 · 메모 · 듣기 · 복사)
+  // ══════════════════════════════════════════════════════════════════
+  function setMarkField(b, c, v, field, value) {
+    var k = vkey(b, c, v);
+    var m = marksMap[k] || {};
+    if (value) m[field] = value; else delete m[field];
+    if (Object.keys(m).length === 0) delete marksMap[k];
+    else { m.t = Date.now(); marksMap[k] = m; }
+    saveMarks();
+    refreshVerseEl(b, c, v);
+  }
+  function removeWholeMark(b, c, v) {
+    delete marksMap[vkey(b, c, v)];
+    saveMarks();
+    refreshVerseEl(b, c, v);
+  }
+
+  function openVerseSheet(v) {
+    var b = current.b, c = current.c;
+    var texts = getChapterTexts(b, c);
+    var text = texts && texts[v - 1] ? texts[v - 1] : '';
+    if (!text) return;
+    selectedVerse = v;
+    var all = document.querySelectorAll('.verse.selected');
+    for (var i = 0; i < all.length; i++) all[i].classList.remove('selected');
+    var ve = document.getElementById('verse-' + b + '-' + c + '-' + v);
+    if (ve) ve.classList.add('selected');
+
+    $('vs-ref').textContent = shortRef(b, c, v);
+    $('vs-trans').textContent = activeTranslationName();
+    $('vs-preview').textContent = text;
+    $('vs-note').value = (getMark(b, c, v) || {}).note || '';
+    $('vs-note-status').textContent = '';
+    sheetNoteDirty = false;
+    updateSheetUI();
+    $('verse-sheet').hidden = false;
+  }
+
+  function updateSheetUI() {
+    var m = getMark(current.b, current.c, selectedVerse) || {};
+    var sw = document.querySelectorAll('#vs-swatches .swatch');
+    for (var i = 0; i < sw.length; i++) {
+      var h = sw[i].dataset.hl;
+      sw[i].classList.toggle('active', !!h && m.hl === h);
+    }
+    var bm = $('vs-bm');
+    bm.classList.toggle('on', !!m.bm);
+    $('vs-bm-label').textContent = m.bm ? '북마크됨' : '북마크';
+  }
+
+  function commitSheetNote(silent) {
+    var b = current.b, c = current.c, v = selectedVerse;
+    if (!v) return;
+    var val = $('vs-note').value.trim();
+    var exist = (getMark(b, c, v) || {}).note || '';
+    if (val === exist) { $('vs-note-status').textContent = ''; return; }
+    setMarkField(b, c, v, 'note', val);
+    sheetNoteDirty = false;
+    $('vs-note-status').textContent = val ? '저장됨' : '메모 삭제됨';
+    if (!silent) toast(val ? '메모를 저장했습니다' : '메모를 지웠습니다');
+  }
+
+  function closeVerseSheet(skipSave) {
+    var ov = $('verse-sheet');
+    if (ov.hidden) return;
+    if (!skipSave && sheetNoteDirty) commitSheetNote(true);
+    ov.hidden = true;
+    var all = document.querySelectorAll('.verse.selected');
+    for (var i = 0; i < all.length; i++) all[i].classList.remove('selected');
+    selectedVerse = 0;
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 소리 내어 읽기 (TTS)
+  // ══════════════════════════════════════════════════════════════════
+  function startTtsForChapter(startVerse) {
+    if (!TTS.isSupported()) { toast('이 브라우저에서는 소리 내어 읽기를 지원하지 않습니다.'); return; }
+    if (!chapterVerses.length) { toast('읽을 본문이 없습니다.'); return; }
+    var idx = 0;
+    if (startVerse) {
+      for (var i = 0; i < chapterVerses.length; i++) {
+        if (chapterVerses[i].v >= startVerse) { idx = i; break; }
+      }
+    }
+    ttsPos = { b: current.b, c: current.c };
+    var ok = TTS.start(chapterVerses, idx, { rate: settings.ttsRate });
+    if (!ok) { ttsPos = null; toast('읽을 본문이 없습니다.'); return; }
+    updateTtsBar();
+  }
+
+  function startTtsFromVerse(v) {
+    closeVerseSheet(true);
+    startTtsForChapter(v);
+  }
+
+  function stopTts() {
+    if (TTS.isPlaying() || TTS.isPaused()) TTS.stop();
+    ttsPos = null;
+    updateTtsBar();
+  }
+
+  function updateListenButtons() {
+    var btn = $('btn-listen');
+    var active = TTS.isPlaying() && ttsPos && ttsPos.b === current.b && ttsPos.c === current.c;
+    btn.classList.toggle('playing', !!active);
+    var label = btn.querySelector('span');
+    var use = btn.querySelector('use');
+    if (active) {
+      var paused = TTS.isPaused();
+      label.textContent = paused ? '계속 듣기' : '일시정지';
+      use.setAttribute('href', paused ? '#i-play' : '#i-pause');
+      use.setAttribute('href', paused ? '#i-play' : '#i-pause');
+    } else {
+      label.textContent = '듣기';
+      use.setAttribute('href', '#i-volume');
+    }
+  }
+
+  function updateTtsBar() {
+    var bar = $('tts-bar');
+    var playing = TTS.isPlaying();
+    document.body.classList.toggle('tts-active', playing);
+    if (!playing) {
+      bar.hidden = true;
+      var cs = document.querySelectorAll('.verse.tts-current');
+      for (var i = 0; i < cs.length; i++) cs[i].classList.remove('tts-current');
+      updateListenButtons();
+      return;
+    }
+    bar.hidden = false;
+    var cur = TTS.current();
+    var pos = ttsPos || current;
+    var paused = TTS.isPaused();
+    $('tts-title').textContent = (paused ? '일시정지됨 · ' : '듣는 중 · ') + bookName(pos.b) + ' ' + pos.c + ':' + (cur.item ? cur.item.v : '?') + '절';
+    $('tts-sub').textContent = cur.total ? ((cur.index + 1) + ' / ' + cur.total + '절' + (settings.ttsAutoNext ? ' · 다음 장 자동 넘김' : '')) : '';
+    var use = $('tts-pause').querySelector('use');
+    use.setAttribute('href', paused ? '#i-play' : '#i-pause');
+    $('tts-rate').textContent = Number(settings.ttsRate).toFixed(1) + 'x';
+    updateListenButtons();
+  }
+
+  function initTts() {
+    TTS.init({
+      onVerse: function (i, item) {
+        if (!ttsPos) return;
+        var cs = document.querySelectorAll('.verse.tts-current');
+        for (var k = 0; k < cs.length; k++) cs[k].classList.remove('tts-current');
+        var ve = document.getElementById('verse-' + ttsPos.b + '-' + ttsPos.c + '-' + item.v);
+        if (ve) {
+          ve.classList.add('tts-current');
+          try { ve.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { ve.scrollIntoView(); }
+        }
+        updateTtsBar();
+      },
+      onState: function () { updateTtsBar(); },
+      onError: function (err) {
+        if (err === 'not-allowed' || err === 'audio-busy' || err === 'synthesis-unavailable' || err === 'language-unavailable') {
+          console.warn('[TTS]', err);
+        }
+      },
+      onEnd: function () {
+        // 현재 장을 끝까지 읽음 → 다음 장 자동 넘김
+        if (!ttsPos) { updateTtsBar(); return; }
+        var from = ttsPos;
+        if (!settings.ttsAutoNext) {
+          ttsPos = null;
+          updateTtsBar();
+          toast('이 장을 다 읽었습니다');
+          return;
+        }
+        var next = adjacent(from.b, from.c, 1);
+        var tries = 0;
+        while (next && tries < 5 && !activeHasChapter(next.b, next.c)) { next = adjacent(next.b, next.c, 1); tries++; }
+        if (!next) {
+          ttsPos = null;
+          updateTtsBar();
+          toast('마지막 장까지 다 읽었습니다');
+          return;
+        }
+        openChapter(next.b, next.c, { keepTts: true });
+        if (chapterVerses.length) startTtsForChapter(0);
+        else { ttsPos = null; updateTtsBar(); }
+      }
+    });
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 목차
+  // ══════════════════════════════════════════════════════════════════
+  function renderLibrary() {
+    var p = computeProgress();
+    $('library-progress').innerHTML = progressCardHTML('통독 진행률');
+
+    var cont = $('btn-continue');
+    cont.textContent = '';
+    var cwrap = el('span');
+    cwrap.appendChild(el('span', '', '이어서 읽기 · ' + bookName(current.b) + ' ' + current.c + '장'));
+    cwrap.appendChild(el('span', 'cb-sub', activeTranslationName() + ' · ' + (isRead(current.b, current.c) ? '읽음 완료' : '아직 읽지 않음')));
+    cont.appendChild(cwrap);
+    cont.appendChild(svgIcon('chev-right'));
+
+    var tabs = $('lib-tabs').querySelectorAll('button');
+    for (var i = 0; i < tabs.length; i++) tabs[i].classList.toggle('active', tabs[i].dataset.t === libTestament);
+
+    var list = $('library-list');
+    list.textContent = '';
+    var frag = document.createDocumentFragment();
+    KRV.books.forEach(function (bk) {
+      var isOt = bk.testament === 'OT';
+      if ((libTestament === 'OT') !== isOt) return;
+      var total = bk.chapters.length;
+      var readN = 0;
+      for (var c = 1; c <= total; c++) if (isRead(bk.id, c)) readN++;
+
+      var item = el('div', 'book-item');
+      item.dataset.book = String(bk.id);
+      var row = el('button', 'book-row');
+      row.type = 'button';
+      row.setAttribute('aria-expanded', openBookId === bk.id ? 'true' : 'false');
+      row.appendChild(el('span', 'book-abbr', bk.abbr));
+      var info = el('span', 'book-info');
+      info.appendChild(el('span', 'book-name', bk.name));
+      info.appendChild(el('span', 'book-meta', total + '장 · 읽음 ' + readN + '장'));
+      var mini = el('div', 'book-mini');
+      var span = el('span'); span.style.width = (total ? Math.round(readN / total * 100) : 0) + '%';
+      mini.appendChild(span);
+      info.appendChild(mini);
+      row.appendChild(info);
+      var right = el('span', 'book-right');
+      right.appendChild(el('span', 'book-count', readN + '/' + total));
+      var caret = svgIcon('chev-right', 'book-caret');
+      right.appendChild(caret);
+      row.appendChild(right);
+      row.addEventListener('click', function () {
+        openBookId = (openBookId === bk.id) ? 0 : bk.id;
+        renderLibrary();
+        if (openBookId === bk.id) {
+          var opened = document.querySelector('.book-item[data-book="' + bk.id + '"]');
+          if (opened && opened.scrollIntoView) opened.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      });
+      item.appendChild(row);
+
+      if (openBookId === bk.id) {
+        item.classList.add('open');
+        var grid = el('div', 'chapter-grid');
+        for (var ch = 1; ch <= total; ch++) {
+          var cb = el('button', 'ch-btn', String(ch));
+          cb.type = 'button';
+          if (isRead(bk.id, ch)) cb.classList.add('read');
+          if (current.b === bk.id && current.c === ch) cb.classList.add('current');
+          if (!activeHasChapter(bk.id, ch)) cb.classList.add('missing');
+          cb.setAttribute('aria-label', bk.name + ' ' + ch + '장' + (isRead(bk.id, ch) ? ' (읽음)' : ''));
+          (function (bb, cc) {
+            cb.addEventListener('click', function () { openChapter(bb, cc); });
+          })(bk.id, ch);
+          grid.appendChild(cb);
+        }
+        item.appendChild(grid);
+      }
+      frag.appendChild(item);
+    });
+    list.appendChild(frag);
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 365일 통독표
+  // ══════════════════════════════════════════════════════════════════
+  function todayDayNumber() { return Plan.dayNumberFor(settings.planStart); }
+
+  function dayAllRead(day) {
+    var items = planDays[day - 1].items;
+    for (var i = 0; i < items.length; i++) if (!isRead(items[i].b, items[i].c)) return false;
+    return true;
+  }
+  function dayReadCount(day) {
+    var items = planDays[day - 1].items, n = 0;
+    for (var i = 0; i < items.length; i++) if (isRead(items[i].b, items[i].c)) n++;
+    return n;
+  }
+
+  function renderPlan() {
+    $('plan-progress').innerHTML = progressCardHTML('통독 진행률');
+    var n = todayDayNumber();
+    var box = $('plan-today');
+    box.textContent = '';
+    if (n >= 1 && n <= Plan.TOTAL_DAYS) {
+      var items = planDays[n - 1].items;
+      box.appendChild(el('div', 'pt-day', '오늘은 ' + n + '일차 · ' + fmtDate(Date.now())));
+      box.appendChild(el('div', 'pt-range', Plan.label(items)));
+      var btns = el('div', 'row-btns');
+      var go = el('button', 'primary-btn small', '오늘 분량 읽기');
+      go.type = 'button';
+      go.addEventListener('click', function () { openChapter(items[0].b, items[0].c); });
+      btns.appendChild(go);
+      var done = dayAllRead(n);
+      var tg = el('button', 'secondary-btn', done ? '오늘 분량 읽음 해제' : '오늘 분량 완료 체크');
+      tg.type = 'button';
+      tg.addEventListener('click', function () { toggleDay(n); });
+      btns.appendChild(tg);
+      box.appendChild(btns);
+    } else if (n < 1) {
+      box.appendChild(el('div', 'pt-day', '통독 시작 전'));
+      box.appendChild(el('div', 'pt-note', '시작일(' + settings.planStart + ')부터 1일차가 시작됩니다.'));
+    } else {
+      box.appendChild(el('div', 'pt-day', '365일 통독 완료 기간'));
+      box.appendChild(el('div', 'pt-note', '시작일로부터 365일이 지났습니다. 「오늘부터 다시 시작」으로 새 계획을 시작할 수 있습니다.'));
+    }
+
+    $('plan-start-label').textContent = '시작일 ' + settings.planStart + (n >= 1 && n <= 365 ? ' · 오늘 ' + n + '일차' : '');
+
+    var list = $('plan-list');
+    list.textContent = '';
+    var frag = document.createDocumentFragment();
+    for (var d = 1; d <= Plan.TOTAL_DAYS; d++) {
+      var it = planDays[d - 1].items;
+      var row = el('div', 'plan-row');
+      row.dataset.day = String(d);
+      if (d === n) row.classList.add('today');
+      if (dayAllRead(d)) row.classList.add('done');
+      var chk = el('button', 'plan-check');
+      chk.type = 'button';
+      chk.dataset.day = String(d);
+      chk.setAttribute('aria-label', d + '일차 완료 체크');
+      chk.setAttribute('aria-pressed', dayAllRead(d) ? 'true' : 'false');
+      var box2 = el('span', 'box');
+      box2.appendChild(svgIcon('check'));
+      chk.appendChild(box2);
+      row.appendChild(chk);
+
+      var body = el('button', 'plan-body');
+      body.type = 'button';
+      body.dataset.day = String(d);
+      var dayLine = el('span', 'plan-day', d + '일차');
+      if (d === n) { var badge = el('span', 'today-badge', '오늘'); dayLine.appendChild(badge); }
+      body.appendChild(dayLine);
+      body.appendChild(el('span', 'plan-range', Plan.label(it)));
+      body.appendChild(el('span', 'plan-meta', ' ' + it.length + '장 · ' + (dayReadCount(d)) + '/' + it.length + '장 읽음'));
+      row.appendChild(body);
+      frag.appendChild(row);
+    }
+    list.appendChild(frag);
+  }
+
+  function toggleDay(d) {
+    var items = planDays[d - 1].items;
+    var all = dayAllRead(d);
+    items.forEach(function (it) { setReadFlag(it.b, it.c, !all); });
+    saveRead();
+    renderPlan();
+    updateGlobalProgress();
+    toast(all ? d + '일차 읽음 표시를 해제했습니다' : d + '일차(' + items.length + '장)를 읽음으로 표시했습니다');
+  }
+
+  function scrollToPlanDay(d) {
+    var row = document.querySelector('.plan-row[data-day="' + d + '"]');
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 검색
+  // ══════════════════════════════════════════════════════════════════
+  function updateSearchSub() {
+    $('search-sub').textContent = '「' + activeTranslationName() + '」 전체에서 찾습니다.';
+  }
+
+  function populateSearchBooks() {
+    var sel = $('search-book');
+    var keep = searchState.book;
+    sel.textContent = '';
+    var all = el('option', '', '전체 권'); all.value = '0';
+    sel.appendChild(all);
+    var og1 = document.createElement('optgroup'); og1.label = '구약';
+    var og2 = document.createElement('optgroup'); og2.label = '신약';
+    KRV.books.forEach(function (b) {
+      if (searchState.testament === 'OT' && b.testament !== 'OT') return;
+      if (searchState.testament === 'NT' && b.testament !== 'NT') return;
+      var o = el('option', '', b.name); o.value = String(b.id);
+      (b.testament === 'OT' ? og1 : og2).appendChild(o);
+    });
+    if (og1.children.length) sel.appendChild(og1);
+    if (og2.children.length) sel.appendChild(og2);
+    var found = Array.prototype.some.call(sel.options, function (o) { return o.value === String(keep); });
+    sel.value = found ? String(keep) : '0';
+    searchState.book = parseInt(sel.value, 10) || 0;
+  }
+
+  function doSearch() {
+    var q = $('search-input').value.trim();
+    searchState.q = q;
+    var box = $('search-results');
+    var info = $('search-info');
+    box.textContent = '';
+    if (!q) {
+      searchState.results = []; searchState.total = 0;
+      info.textContent = '검색어를 입력하세요.';
+      return;
+    }
+    var ql = q.toLowerCase();
+    var results = [];
+    var total = 0;
+    KRV.books.forEach(function (bk) {
+      if (searchState.testament === 'OT' && bk.testament !== 'OT') return;
+      if (searchState.testament === 'NT' && bk.testament !== 'NT') return;
+      if (searchState.book && bk.id !== searchState.book) return;
+      var maxCh = bk.chapters.length;
+      for (var c = 1; c <= maxCh; c++) {
+        var texts = getChapterTexts(bk.id, c);
+        if (!texts) continue;
+        for (var i = 0; i < texts.length; i++) {
+          var t = texts[i];
+          if (!t) continue;
+          if (t.toLowerCase().indexOf(ql) !== -1) {
+            total++;
+            if (results.length < SEARCH_LIMIT) results.push({ b: bk.id, c: c, v: i + 1, text: t });
+          }
+        }
+      }
+    });
+    searchState.results = results;
+    searchState.total = total;
+    info.textContent = '「' + q + '」 검색 결과 ' + total + '건' + (total > results.length ? ' (처음 ' + results.length + '건 표시)' : '');
+    if (!total) {
+      box.appendChild(el('div', 'empty-state', '검색 결과가 없습니다.\n다른 검색어로 찾아보세요.'));
+      return;
+    }
+    var frag = document.createDocumentFragment();
+    results.forEach(function (r) {
+      var btn = el('button', 'result');
+      btn.type = 'button';
+      btn.dataset.b = String(r.b); btn.dataset.c = String(r.c); btn.dataset.v = String(r.v);
+      btn.appendChild(el('div', 'result-ref', shortRef(r.b, r.c, r.v)));
+      var tx = el('div', 'result-text');
+      appendHighlighted(tx, r.text, q);
+      btn.appendChild(tx);
+      btn.addEventListener('click', function () { openChapter(r.b, r.c, { verse: r.v }); });
+      frag.appendChild(btn);
+    });
+    box.appendChild(frag);
+  }
+
+  function appendHighlighted(container, text, q) {
+    if (!q) { container.textContent = text; return; }
+    var lower = text.toLowerCase(), ql = q.toLowerCase();
+    var from = 0, idx;
+    while ((idx = lower.indexOf(ql, from)) !== -1) {
+      if (idx > from) container.appendChild(document.createTextNode(text.slice(from, idx)));
+      var m = document.createElement('mark');
+      m.textContent = text.slice(idx, idx + q.length);
+      container.appendChild(m);
+      from = idx + q.length;
+    }
+    if (from < text.length) container.appendChild(document.createTextNode(text.slice(from)));
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 보관함 (북마크 · 형광펜 · 메모)
+  // ══════════════════════════════════════════════════════════════════
+  function markCounts() {
+    var c = { bm: 0, hl: 0, note: 0 };
+    Object.keys(marksMap).forEach(function (k) {
+      var m = marksMap[k]; if (!m) return;
+      if (m.bm) c.bm++; if (m.hl) c.hl++; if (m.note) c.note++;
+    });
+    return c;
+  }
+  function updateMarkCounts() {
+    var c = markCounts();
+    $('cnt-bm').textContent = c.bm;
+    $('cnt-hl').textContent = c.hl;
+    $('cnt-note').textContent = c.note;
+  }
+
+  function verseTextFor(b, c, v) {
+    var t = getChapterTexts(b, c);
+    if (t && t[v - 1]) return t[v - 1];
+    var kb = KRV.books[b - 1];
+    if (kb && kb.chapters[c - 1] && kb.chapters[c - 1][v - 1]) return kb.chapters[c - 1][v - 1];
+    return '';
+  }
+
+  function renderMarks() {
+    updateMarkCounts();
+    var tabs = $('marks-tabs').querySelectorAll('button');
+    for (var i = 0; i < tabs.length; i++) tabs[i].classList.toggle('active', tabs[i].dataset.t === marksTab);
+
+    var list = $('marks-list');
+    list.textContent = '';
+    var entries = [];
+    Object.keys(marksMap).forEach(function (k) {
+      var p = k.split(':');
+      var b = +p[0], c = +p[1], v = +p[2];
+      var m = marksMap[k];
+      if (!m || !(b >= 1 && b <= 66) || !(v >= 1)) return;
+      if (marksTab === 'bm' && !m.bm) return;
+      if (marksTab === 'hl' && !m.hl) return;
+      if (marksTab === 'note' && !m.note) return;
+      entries.push({ b: b, c: c, v: v, m: m });
+    });
+    entries.sort(function (a, z) {
+      var ta = a.m.t || 0, tz = z.m.t || 0;
+      if (tz !== ta) return tz - ta;
+      return (a.b - z.b) || (a.c - z.c) || (a.v - z.v);
+    });
+    if (!entries.length) {
+      var msg = marksTab === 'bm' ? '북마크한 절이 아직 없습니다.' : marksTab === 'hl' ? '형광펜으로 표시한 절이 아직 없습니다.' : '묵상 메모를 남긴 절이 아직 없습니다.';
+      list.appendChild(el('div', 'empty-state', msg + '\n읽기 화면에서 절을 눌러 추가해 보세요.'));
+      return;
+    }
+    var frag = document.createDocumentFragment();
+    entries.forEach(function (en) {
+      var item = el('div', 'mark-item');
+      var main = el('button', 'mark-main');
+      main.type = 'button';
+      var ref = el('div', 'mark-ref', shortRef(en.b, en.c, en.v));
+      if (en.m.hl) { var dot = el('span', 'mark-dot ' + en.m.hl); ref.appendChild(dot); }
+      main.appendChild(ref);
+      main.appendChild(el('div', 'mark-text', verseTextFor(en.b, en.c, en.v)));
+      if (en.m.note) main.appendChild(el('div', 'mark-note', en.m.note));
+      main.addEventListener('click', function () { openChapter(en.b, en.c, { verse: en.v }); });
+      item.appendChild(main);
+      var del = el('button', 'mark-del');
+      del.type = 'button';
+      del.setAttribute('aria-label', '삭제');
+      del.appendChild(svgIcon('trash'));
+      del.addEventListener('click', function () {
+        removeWholeMark(en.b, en.c, en.v);
+        renderMarks();
+        toast(shortRef(en.b, en.c, en.v) + ' 표시를 삭제했습니다');
+      });
+      item.appendChild(del);
+      frag.appendChild(item);
+    });
+    list.appendChild(frag);
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 번역본 전환 · 내 성경 파일
+  // ══════════════════════════════════════════════════════════════════
+  function refreshTranslationUI() {
+    updateAppbar();
+    updateSearchSub();
+    updateFooter();
+    if (activeView === 'library') renderLibrary();
+    if (activeView === 'marks') renderMarks();
+    if (searchState.q) doSearch();
+  }
+
+  function applyTranslationChange() {
+    if (activeView === 'reader') renderReader({ keepScroll: false });
+    else if (activeView === 'library') renderLibrary();
+    else if (activeView === 'search') { updateSearchSub(); if (searchState.q) doSearch(); }
+    else if (activeView === 'marks') renderMarks();
+    refreshTranslationUI();
+    renderCustomList();
+    updateTtsBar();
+  }
+
+  function setTranslation(mode, customId) {
+    stopTts();
+    if (mode === 'krv') {
+      settings.translation = 'krv';
+      saveSettings();
+      applyTranslationChange();
+      toast('개역한글로 바꿨습니다');
+      return Promise.resolve();
+    }
+    var id = customId || settings.activeCustomId;
+    if (!id) { toast('불러온 성경 파일이 없습니다'); return Promise.resolve(); }
+    return loadCustom(id).then(function () {
+      settings.translation = 'custom';
+      settings.activeCustomId = id;
+      saveSettings();
+      applyTranslationChange();
+      toast('「' + activeTranslationName() + '」으로 바꿨습니다');
+    }).catch(function (err) {
+      toast('번역본을 불러오지 못했습니다: ' + err.message);
+    });
+  }
+
+  function openTransModal() {
+    var list = $('trans-list');
+    list.textContent = '';
+    var krvItem = el('button', 'trans-item' + (isKrv() ? ' active' : ''));
+    krvItem.type = 'button';
+    var ki = el('div');
+    ki.innerHTML = '<div class="ti-name">개역한글 <span class="trans-badge">기본</span></div>' +
+      '<div class="ti-meta">성경전서 개역한글판 · 66권 1,189장 31,101절 · Public Domain</div>';
+    krvItem.appendChild(ki);
+    var kc = svgIcon('check', 'ti-check'); krvItem.appendChild(kc);
+    krvItem.addEventListener('click', function () { setTranslation('krv'); closeTransModal(); });
+    list.appendChild(krvItem);
+
+    customMeta.forEach(function (m) {
+      var active = !isKrv() && settings.activeCustomId === m.id;
+      var it = el('button', 'trans-item' + (active ? ' active' : ''));
+      it.type = 'button';
+      var info = el('div');
+      var nm = el('div', 'ti-name', m.name);
+      info.appendChild(nm);
+      info.appendChild(el('div', 'ti-meta', (m.stats ? m.stats.books + '권 ' + m.stats.chapters + '장 ' + m.stats.verses + '절' : '') + ' · ' + fmtDate(m.importedAt) + ' 불러옴'));
+      it.appendChild(info);
+      it.appendChild(svgIcon('check', 'ti-check'));
+      it.addEventListener('click', function () { setTranslation('custom', m.id); closeTransModal(); });
+      list.appendChild(it);
+    });
+    $('trans-modal').hidden = false;
+  }
+  function closeTransModal() { $('trans-modal').hidden = true; }
+
+  function readFileText(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onerror = function () { reject(new Error('파일을 읽지 못했습니다.')); };
+      reader.onload = function () {
+        try {
+          var buf = reader.result;
+          var u8 = new Uint8Array(buf);
+          if (u8.length >= 2 && u8[0] === 0xFF && u8[1] === 0xFE) { resolve(new TextDecoder('utf-16le').decode(buf)); return; }
+          if (u8.length >= 2 && u8[0] === 0xFE && u8[1] === 0xFF) { resolve(new TextDecoder('utf-16be').decode(buf)); return; }
+          var utf8 = new TextDecoder('utf-8').decode(buf);
+          var bad = (utf8.match(/\uFFFD/g) || []).length;
+          if (bad > 0) {
+            try {
+              var euckr = new TextDecoder('euc-kr').decode(buf);
+              if ((euckr.match(/\uFFFD/g) || []).length < bad) { resolve(euckr); return; }
+            } catch (e) {}
+          }
+          if (utf8.charCodeAt(0) === 0xFEFF) utf8 = utf8.slice(1);
+          resolve(utf8);
+        } catch (e) { reject(e); }
+      };
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
+  function showImportResult(parts, isErr) {
+    var box = $('st-import-result');
+    box.textContent = '';
+    box.className = 'import-result' + (isErr ? ' err' : '');
+    parts.forEach(function (p) {
+      if (typeof p === 'string') box.appendChild(document.createTextNode(p));
+      else box.appendChild(p);
+    });
+    box.hidden = false;
+  }
+
+  function importBibleFile(file) {
+    if (!file) return;
+    showImportResult(['성경 파일을 읽고 분석하는 중…'], false);
+    readFileText(file).then(function (text) {
+      var res = Parser.parse(text, file.name);
+      if (!res.ok) {
+        showImportResult(['불러오지 못했습니다: ' + res.error], true);
+        toast('성경 파일을 불러오지 못했습니다');
+        return null;
+      }
+      var id = 'c_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+      var record = { id: id, name: res.name, importedAt: Date.now(), fileName: file.name, stats: res.stats, books: res.books };
+      return Store.putBible(record).then(function () {
+        customCache[id] = prepRecord(record);
+        customMeta.push({ id: id, name: res.name, importedAt: record.importedAt, fileName: file.name, stats: res.stats });
+        saveCustomMeta();
+        var b = document.createElement('b'); b.textContent = '「' + res.name + '」';
+        var parts = [b, ' 저장 완료 — ' + res.stats.books + '권 ' + res.stats.chapters + '장 ' + res.stats.verses + '절\n이 기기(IndexedDB)에만 저장되었고 외부로 전송되지 않았습니다.'];
+        if (res.warnings && res.warnings.length) parts.push('\n참고: ' + res.warnings.slice(0, 3).join(' / '));
+        showImportResult(parts, false);
+        toast('내 성경으로 저장했습니다 (' + res.stats.verses + '절)');
+        renderCustomList();
+        return setTranslation('custom', id);
+      });
+    }).catch(function (err) {
+      showImportResult(['불러오지 못했습니다: ' + (err && err.message ? err.message : String(err))], true);
+      toast('성경 파일을 불러오지 못했습니다');
+    });
+  }
+
+  function renderCustomList() {
+    var box = $('st-custom-list');
+    if (!box) return;
+    box.textContent = '';
+    if (!customMeta.length) {
+      box.appendChild(el('div', 'hint', '아직 불러온 성경 파일이 없습니다.'));
+      return;
+    }
+    var activeId = currentlyCustomId();
+    customMeta.forEach(function (m) {
+      var isAct = activeId === m.id;
+      var item = el('div', 'custom-item' + (isAct ? ' active' : ''));
+      var info = el('div', 'custom-info');
+      info.appendChild(el('div', 'custom-name', m.name));
+      info.appendChild(el('div', 'custom-meta',
+        (m.stats ? m.stats.books + '권 · ' + m.stats.chapters + '장 · ' + m.stats.verses + '절' : '') + ' · ' + fmtDate(m.importedAt)));
+      item.appendChild(info);
+      var use = el('button', 'custom-use', isAct ? '사용 중' : '사용');
+      use.type = 'button';
+      use.addEventListener('click', function () {
+        if (isAct) return;
+        setTranslation('custom', m.id);
+      });
+      item.appendChild(use);
+      var del = el('button', 'custom-del');
+      del.type = 'button';
+      del.setAttribute('aria-label', '삭제');
+      del.appendChild(svgIcon('trash'));
+      del.addEventListener('click', function () {
+        if (!window.confirm('「' + m.name + '」 파일을 이 기기에서 삭제할까요?')) return;
+        Store.deleteBible(m.id).catch(function () {});
+        delete customCache[m.id];
+        customMeta = customMeta.filter(function (x) { return x.id !== m.id; });
+        saveCustomMeta();
+        if (settings.activeCustomId === m.id) {
+          settings.activeCustomId = null;
+          settings.translation = 'krv';
+          saveSettings();
+          applyTranslationChange();
+        } else {
+          renderCustomList();
+        }
+        toast('「' + m.name + '」을(를) 삭제했습니다');
+      });
+      item.appendChild(del);
+      box.appendChild(item);
+    });
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 설정 시트
+  // ══════════════════════════════════════════════════════════════════
+  function fsIndex() {
+    var best = 0, bestDiff = Infinity;
+    for (var i = 0; i < FS_STEPS.length; i++) {
+      var d = Math.abs(FS_STEPS[i] - settings.fontSize);
+      if (d < bestDiff) { bestDiff = d; best = i; }
+    }
+    return best;
+  }
+  function renderFsUI() {
+    $('st-fs-val').textContent = settings.fontSize + 'px';
+    var dots = $('st-fs-dots');
+    dots.textContent = '';
+    var idx = fsIndex();
+    for (var i = 0; i < FS_STEPS.length; i++) {
+      var b = document.createElement('i');
+      b.style.height = (8 + i * 2.5) + 'px';
+      if (i <= idx) b.className = 'on';
+      dots.appendChild(b);
+    }
+  }
+  function setFontSizeIdx(idx) {
+    idx = clamp(idx, 0, FS_STEPS.length - 1);
+    settings.fontSize = FS_STEPS[idx];
+    saveSettings();
+    applyAppearance();
+    renderFsUI();
+  }
+  function setLineHeight(v) {
+    v = Number(v);
+    if (LH_STEPS.indexOf(v) === -1) return;
+    settings.lineHeight = v;
+    saveSettings();
+    applyAppearance();
+    syncSettingsUI();
+  }
+  function setTheme(t) {
+    if (!THEME_COLORS[t]) return;
+    settings.theme = t;
+    saveSettings();
+    applyAppearance();
+    syncSettingsUI();
+  }
+  function setRate(r) {
+    r = Math.round(Number(r) * 10) / 10;
+    if (!(r >= 0.5 && r <= 2)) return;
+    settings.ttsRate = r;
+    saveSettings();
+    TTS.setRate(r);
+    $('st-rate').value = String(r);
+    updateTtsBar();
+  }
+
+  function syncSettingsUI() {
+    renderFsUI();
+    var lhBtns = $('st-lh').querySelectorAll('button');
+    for (var i = 0; i < lhBtns.length; i++) lhBtns[i].classList.toggle('active', Number(lhBtns[i].dataset.lh) === settings.lineHeight);
+    var thBtns = $('st-theme').querySelectorAll('button');
+    for (var j = 0; j < thBtns.length; j++) thBtns[j].classList.toggle('active', thBtns[j].dataset.theme === settings.theme);
+    $('st-rate').value = String(settings.ttsRate);
+    if ($('st-rate').selectedIndex === -1) { $('st-rate').value = '1'; }
+    $('st-autonext').checked = !!settings.ttsAutoNext;
+    if (!TTS.isSupported()) {
+      $('st-tts-hint').textContent = '이 브라우저에서는 소리 내어 읽기(Web Speech API)를 지원하지 않습니다.';
+    }
+  }
+
+  function openSettings() {
+    syncSettingsUI();
+    renderCustomList();
+    $('st-import-result').hidden = true;
+    $('settings-modal').hidden = false;
+    var sheet = $('settings-modal').querySelector('.sheet');
+    if (sheet) sheet.scrollTop = 0;
+  }
+  function closeSettings() { $('settings-modal').hidden = true; }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 백업 / 복원
+  // ══════════════════════════════════════════════════════════════════
+  function exportBackup() {
+    var data = {
+      app: 'KoreaBible',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      settings: {
+        fontSize: settings.fontSize,
+        lineHeight: settings.lineHeight,
+        theme: settings.theme,
+        ttsRate: settings.ttsRate,
+        ttsAutoNext: settings.ttsAutoNext
+      },
+      plan: { start: settings.planStart },
+      read: readMap,
+      marks: marksMap
+    };
+    var blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    var d = new Date();
+    var fname = '성경읽기_백업_' + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '_' + pad2(d.getHours()) + pad2(d.getMinutes()) + '.json';
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); if (a.parentNode) a.parentNode.removeChild(a); }, 1500);
+    toast('백업 파일을 내보냈습니다 (' + Object.keys(readMap).length + '장 읽음 · ' + Object.keys(marksMap).length + '개 표시)');
+  }
+
+  function importBackupFile(file) {
+    if (!file) return;
+    readFileText(file).then(function (text) {
+      var data;
+      try { data = JSON.parse(text); } catch (e) { throw new Error('JSON 형식이 아닙니다.'); }
+      if (!data || typeof data !== 'object' || (data.app !== 'KoreaBible' && !data.read && !data.marks)) {
+        throw new Error('이 앱의 백업 파일이 아닙니다.');
+      }
+      var inRead = (data.read && typeof data.read === 'object') ? data.read : {};
+      var inMarks = (data.marks && typeof data.marks === 'object') ? data.marks : {};
+      var readN = 0, markN = 0;
+      Object.keys(inRead).forEach(function (k) {
+        if (!/^\d{1,2}:\d{1,3}$/.test(k)) return;
+        var p = k.split(':'), b = +p[0], c = +p[1];
+        if (b >= 1 && b <= 66 && c >= 1 && c <= canonicalCount(b)) { readN++; }
+      });
+      Object.keys(inMarks).forEach(function (k) {
+        if (!/^\d{1,2}:\d{1,3}:\d{1,3}$/.test(k)) return;
+        var p = k.split(':'), b = +p[0], c = +p[1], v = +p[2];
+        if (b >= 1 && b <= 66 && c >= 1 && c <= canonicalCount(b) && v >= 1 && v <= 300) markN++;
+      });
+      var msg = '백업 파일을 불러옵니다.\n읽음 ' + readN + '장 · 표시 ' + markN + '개\n\n기존 기록에 합칩니다(같은 절은 백업 내용으로 덮어씀). 계속할까요?';
+      if (!window.confirm(msg)) return;
+      Object.keys(inRead).forEach(function (k) {
+        if (!/^\d{1,2}:\d{1,3}$/.test(k)) return;
+        var p = k.split(':'), b = +p[0], c = +p[1];
+        if (b >= 1 && b <= 66 && c >= 1 && c <= canonicalCount(b)) readMap[k] = inRead[k] || Date.now();
+      });
+      Object.keys(inMarks).forEach(function (k) {
+        if (!/^\d{1,2}:\d{1,3}:\d{1,3}$/.test(k)) return;
+        var p = k.split(':'), b = +p[0], c = +p[1], v = +p[2];
+        if (!(b >= 1 && b <= 66 && c >= 1 && c <= canonicalCount(b) && v >= 1 && v <= 300)) return;
+        var m = inMarks[k];
+        if (!m || typeof m !== 'object') return;
+        var clean = {};
+        if (m.bm) clean.bm = true;
+        if (m.hl && HL_COLORS.indexOf(m.hl) >= 0) clean.hl = m.hl;
+        if (typeof m.note === 'string' && m.note.trim()) clean.note = m.note.slice(0, 5000);
+        if (Object.keys(clean).length) {
+          // 기존 표시를 필드 단위로 유지하며 백업 값으로 덮어쓴다
+          var merged = {};
+          var ex = marksMap[k];
+          if (ex && typeof ex === 'object') merged = Object.assign({}, ex);
+          Object.keys(clean).forEach(function (f) { merged[f] = clean[f]; });
+          merged.t = m.t || Date.now();
+          marksMap[k] = merged;
+        }
+      });
+      if (data.settings && typeof data.settings === 'object') {
+        var s = data.settings;
+        if (FS_STEPS.indexOf(Number(s.fontSize)) !== -1) settings.fontSize = Number(s.fontSize);
+        if (LH_STEPS.indexOf(Number(s.lineHeight)) !== -1) settings.lineHeight = Number(s.lineHeight);
+        if (THEME_COLORS[s.theme]) settings.theme = s.theme;
+        if (s.ttsRate >= 0.5 && s.ttsRate <= 2) settings.ttsRate = Number(s.ttsRate);
+        if (typeof s.ttsAutoNext === 'boolean') settings.ttsAutoNext = s.ttsAutoNext;
+      }
+      if (data.plan && typeof data.plan.start === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.plan.start)) {
+        settings.planStart = data.plan.start;
+      }
+      saveSettings(); saveRead(); saveMarks();
+      applyAppearance();
+      syncSettingsUI();
+      if (activeView === 'reader') renderReader({ keepScroll: true });
+      else if (activeView === 'library') renderLibrary();
+      else if (activeView === 'plan') renderPlan();
+      else if (activeView === 'marks') renderMarks();
+      updateGlobalProgress();
+      toast('복원 완료: 읽음 ' + readN + '장 · 표시 ' + markN + '개');
+    }).catch(function (err) {
+      toast('복원하지 못했습니다: ' + (err && err.message ? err.message : err));
+    });
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 이벤트 연결
+  // ══════════════════════════════════════════════════════════════════
+  function bindEvents() {
+    // 상단 · 하단 내비
+    $('btn-menu').addEventListener('click', function () { showView('library'); });
+    $('btn-search-top').addEventListener('click', function () { showView('search'); setTimeout(function () { $('search-input').focus(); }, 60); });
+    $('btn-settings-top').addEventListener('click', openSettings);
+    $('btn-translation').addEventListener('click', openTransModal);
+
+    var bns = document.querySelectorAll('.bn-btn');
+    for (var i = 0; i < bns.length; i++) {
+      (function (btn) {
+        btn.addEventListener('click', function () { showView(btn.dataset.view); });
+      })(bns[i]);
+    }
+
+    // 읽기 하단
+    $('btn-prev').addEventListener('click', function () { var p = adjacent(current.b, current.c, -1); if (p) openChapter(p.b, p.c); });
+    $('btn-next').addEventListener('click', function () { var n = adjacent(current.b, current.c, 1); if (n) openChapter(n.b, n.c); });
+    $('btn-read-toggle').addEventListener('click', toggleReadCurrent);
+    $('btn-listen').addEventListener('click', function () {
+      if (TTS.isPlaying() && ttsPos && ttsPos.b === current.b && ttsPos.c === current.c) {
+        TTS.toggle();
+        return;
+      }
+      startTtsForChapter(0);
+    });
+
+    // 스와이프 (읽기 화면)
+    var scrollBox = $('reader-scroll');
+    var touch = null;
+    scrollBox.addEventListener('touchstart', function (e) {
+      if (e.touches.length !== 1) { touch = null; return; }
+      touch = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
+    }, { passive: true });
+    scrollBox.addEventListener('touchend', function (e) {
+      if (!touch) return;
+      var t = e.changedTouches[0];
+      var dx = t.clientX - touch.x, dy = t.clientY - touch.y, dt = Date.now() - touch.t;
+      touch = null;
+      if (dt > 700 || Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+      if (dx < 0) { var n = adjacent(current.b, current.c, 1); if (n) openChapter(n.b, n.c); }
+      else { var p = adjacent(current.b, current.c, -1); if (p) openChapter(p.b, p.c); }
+    }, { passive: true });
+
+    // 키보드 ←/→ (읽기 화면, 입력 중 아닐 때)
+    document.addEventListener('keydown', function (e) {
+      if (activeView !== 'reader') return;
+      var tag = (e.target && e.target.tagName) || '';
+      if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
+      if (!$('verse-sheet').hidden || !$('settings-modal').hidden || !$('trans-modal').hidden) return;
+      if (e.key === 'ArrowRight') { var n = adjacent(current.b, current.c, 1); if (n) openChapter(n.b, n.c); }
+      else if (e.key === 'ArrowLeft') { var p = adjacent(current.b, current.c, -1); if (p) openChapter(p.b, p.c); }
+    });
+
+    // 절 시트
+    $('vs-close').addEventListener('click', function () { closeVerseSheet(false); });
+    $('verse-sheet').addEventListener('click', function (e) { if (e.target === $('verse-sheet')) closeVerseSheet(false); });
+    $('vs-swatches').addEventListener('click', function (e) {
+      var btn = e.target.closest ? e.target.closest('.swatch') : null;
+      if (!btn) return;
+      var b = current.b, c = current.c, v = selectedVerse;
+      var color = btn.dataset.hl;
+      var m = getMark(b, c, v) || {};
+      if (!color) {
+        if (!m.hl) return;
+        setMarkField(b, c, v, 'hl', '');
+      } else if (m.hl === color) {
+        setMarkField(b, c, v, 'hl', ''); // 같은 색 다시 누르면 해제
+      } else {
+        setMarkField(b, c, v, 'hl', color);
+      }
+      updateSheetUI();
+    });
+    $('vs-bm').addEventListener('click', function () {
+      var b = current.b, c = current.c, v = selectedVerse;
+      var m = getMark(b, c, v) || {};
+      setMarkField(b, c, v, 'bm', m.bm ? '' : true);
+      updateSheetUI();
+      toast(m.bm ? '북마크를 해제했습니다' : '북마크에 추가했습니다');
+    });
+    $('vs-listen').addEventListener('click', function () { startTtsFromVerse(selectedVerse); });
+    $('vs-copy').addEventListener('click', function () {
+      var b = current.b, c = current.c, v = selectedVerse;
+      var text = shortRef(b, c, v) + ' ' + verseTextFor(b, c, v);
+      copyText(text);
+    });
+    $('vs-note').addEventListener('input', function () {
+      sheetNoteDirty = true;
+      $('vs-note-status').textContent = '저장되지 않음';
+    });
+    $('vs-note-save').addEventListener('click', function () { commitSheetNote(false); });
+
+    // TTS 바
+    $('tts-pause').addEventListener('click', function () { TTS.toggle(); });
+    $('tts-stop').addEventListener('click', function () { stopTts(); });
+    $('tts-rate').addEventListener('click', function () {
+      var i = RATE_STEPS.indexOf(Number(settings.ttsRate));
+      var next = RATE_STEPS[(i + 1) % RATE_STEPS.length];
+      setRate(next);
+      toast('읽기 배속 ' + next.toFixed(1) + 'x');
+    });
+
+    // 목차
+    $('btn-continue').addEventListener('click', function () { openChapter(current.b, current.c, { push: false }); });
+    $('lib-tabs').addEventListener('click', function (e) {
+      var btn = e.target.closest ? e.target.closest('button') : null;
+      if (!btn) return;
+      libTestament = btn.dataset.t;
+      openBookId = 0;
+      renderLibrary();
+    });
+
+    // 통독표
+    $('plan-list').addEventListener('click', function (e) {
+      var chk = e.target.closest ? e.target.closest('.plan-check') : null;
+      if (chk) { toggleDay(parseInt(chk.dataset.day, 10)); return; }
+      var body = e.target.closest ? e.target.closest('.plan-body') : null;
+      if (body) {
+        var d = parseInt(body.dataset.day, 10);
+        var it = planDays[d - 1].items;
+        if (it.length) openChapter(it[0].b, it[0].c);
+      }
+    });
+    $('btn-plan-today').addEventListener('click', function () {
+      var n = todayDayNumber();
+      if (n >= 1 && n <= Plan.TOTAL_DAYS) scrollToPlanDay(n);
+      else toast('오늘은 통독 기간(1~365일)이 아닙니다');
+    });
+    $('btn-plan-reset').addEventListener('click', function () {
+      if (!window.confirm('오늘을 1일차로 새 통독 계획을 시작할까요?\n(읽음 기록은 그대로 유지됩니다)')) return;
+      settings.planStart = Plan.todayStr();
+      saveSettings();
+      renderPlan();
+      toast('오늘부터 1일차로 다시 시작했습니다');
+      scrollToPlanDay(1);
+    });
+
+    // 검색
+    $('search-form').addEventListener('submit', function (e) { e.preventDefault(); doSearch(); });
+    $('search-testament').addEventListener('click', function (e) {
+      var btn = e.target.closest ? e.target.closest('button') : null;
+      if (!btn) return;
+      searchState.testament = btn.dataset.t;
+      var bs = $('search-testament').querySelectorAll('button');
+      for (var i = 0; i < bs.length; i++) bs[i].classList.toggle('active', bs[i] === btn);
+      searchState.book = 0;
+      populateSearchBooks();
+      if (searchState.q) doSearch();
+    });
+    $('search-book').addEventListener('change', function () {
+      searchState.book = parseInt(this.value, 10) || 0;
+      if (searchState.q) doSearch();
+    });
+
+    // 보관함 탭
+    $('marks-tabs').addEventListener('click', function (e) {
+      var btn = e.target.closest ? e.target.closest('button') : null;
+      if (!btn) return;
+      marksTab = btn.dataset.t;
+      renderMarks();
+    });
+
+    // 설정 시트
+    $('st-close').addEventListener('click', closeSettings);
+    $('settings-modal').addEventListener('click', function (e) { if (e.target === $('settings-modal')) closeSettings(); });
+    $('st-fs-down').addEventListener('click', function () { setFontSizeIdx(fsIndex() - 1); });
+    $('st-fs-up').addEventListener('click', function () { setFontSizeIdx(fsIndex() + 1); });
+    $('st-lh').addEventListener('click', function (e) {
+      var btn = e.target.closest ? e.target.closest('button') : null;
+      if (btn) setLineHeight(btn.dataset.lh);
+    });
+    $('st-theme').addEventListener('click', function (e) {
+      var btn = e.target.closest ? e.target.closest('button') : null;
+      if (btn) setTheme(btn.dataset.theme);
+    });
+    $('st-rate').addEventListener('change', function () { setRate(this.value); });
+    $('st-autonext').addEventListener('change', function () {
+      settings.ttsAutoNext = !!this.checked;
+      saveSettings();
+      updateTtsBar();
+    });
+    $('st-bible-import').addEventListener('click', function () { $('st-bible-file').click(); });
+    $('st-bible-file').addEventListener('change', function () {
+      var f = this.files && this.files[0];
+      this.value = '';
+      if (f) importBibleFile(f);
+    });
+    $('st-export').addEventListener('click', exportBackup);
+    $('st-import').addEventListener('click', function () { $('st-backup-file').click(); });
+    $('st-backup-file').addEventListener('change', function () {
+      var f = this.files && this.files[0];
+      this.value = '';
+      if (f) importBackupFile(f);
+    });
+
+    // 번역본 시트
+    $('trans-close').addEventListener('click', closeTransModal);
+    $('trans-modal').addEventListener('click', function (e) { if (e.target === $('trans-modal')) closeTransModal(); });
+    $('trans-import').addEventListener('click', function () {
+      closeTransModal();
+      openSettings();
+      $('st-bible-file').click();
+    });
+
+    // 브라우저 뒤로/앞으로 (장 이동)
+    window.addEventListener('popstate', function (ev) {
+      if (!KRV) return;
+      var st = ev.state;
+      var b = st && st.b, c = st && st.c;
+      if (!b) {
+        var m = /^#(\d{1,2})-(\d{1,3})$/.exec(location.hash || '');
+        if (m) { b = +m[1]; c = +m[2]; }
+      }
+      if (b && c) {
+        if (activeView !== 'reader') showView('reader');
+        openChapter(b, c, { push: false });
+      }
+    });
+  }
+
+  function copyText(text) {
+    function fallback() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        toast('본문을 복사했습니다');
+      } catch (e) { toast('복사하지 못했습니다'); }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast('본문을 복사했습니다'); }, fallback);
+    } else fallback();
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // 시작
+  // ══════════════════════════════════════════════════════════════════
+  function hashPos() {
+    if (!KRV) return null;
+    var m = /^#(\d{1,2})-(\d{1,3})$/.exec(location.hash || '');
+    if (!m) return null;
+    var b = +m[1], c = +m[2];
+    if (b >= 1 && b <= 66 && c >= 1 && c <= canonicalCount(b)) return { b: b, c: c };
+    return null;
+  }
+
+  function boot() {
+    applyAppearance();
+    initTts();
+    bindEvents();
+    updateGlobalProgress();
+
+    var loadingSub = $('loading-sub');
+    fetch('data/krv.json', { cache: 'force-cache' }).then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    }).then(function (data) {
+      if (!data || !Array.isArray(data.books) || data.books.length !== 66) throw new Error('본문 데이터 형식이 올바르지 않습니다.');
+      KRV = data;
+      KRV.books.forEach(function (b) {
+        b.testament = b.id <= 39 ? 'OT' : 'NT';
+        for (var c = 1; c <= b.chapters.length; c++) canonicalChapters.push({ b: b.id, c: c });
+        if (b.id <= 39) totals.ot += b.chapters.length; else totals.nt += b.chapters.length;
+      });
+      totals.all = totals.ot + totals.nt;
+      planDays = Plan.build(KRV.books);
+
+      // 저장된 맞춤 번역본이 있으면 먼저 불러옴
+      var ready;
+      if (settings.translation === 'custom' && settings.activeCustomId && customMeta.some(function (m) { return m.id === settings.activeCustomId; })) {
+        ready = loadCustom(settings.activeCustomId).catch(function () {
+          settings.translation = 'krv'; settings.activeCustomId = null; saveSettings();
+        });
+      } else {
+        if (settings.translation === 'custom') { settings.translation = 'krv'; saveSettings(); }
+        ready = Promise.resolve();
+      }
+
+      return ready.then(function () {
+        var start = hashPos() || settings.lastPos || { b: 1, c: 1 };
+        current = { b: clamp(+start.b || 1, 1, 66), c: 1 };
+        current.c = clamp(+start.c || 1, 1, canonicalCount(current.b));
+        activeView = 'reader';
+        renderReader({ keepScroll: false });
+        updateGlobalProgress();
+        var loading = $('loading');
+        loading.classList.add('hide');
+        setTimeout(function () { loading.style.display = 'none'; }, 350);
+
+        // 서비스 워커 등록 (PWA 오프라인)
+        if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+          navigator.serviceWorker.register('./sw.js').catch(function (err) { console.warn('SW 등록 실패', err); });
+        }
+      });
+    }).catch(function (err) {
+      console.error(err);
+      if (loadingSub) loadingSub.textContent = '성경 본문을 불러오지 못했습니다: ' + (err && err.message ? err.message : err) + '\n인터넷 연결을 확인한 뒤 새로고침해 주세요.';
+    });
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();
