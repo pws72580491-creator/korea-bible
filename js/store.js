@@ -1,5 +1,5 @@
-/* 저장소 계층 — 설정·읽음·표시·이어 듣기 위치(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
-   신구약 성경읽기 v1.3.1 */
+/* 저장소 계층 — 설정·읽음(장별 횟수·연도별 횟수)·표시·이어 듣기 위치(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
+   신구약 성경읽기 v1.4.0 */
 (function (root) {
   'use strict';
 
@@ -36,6 +36,269 @@
   }
   function remove(key) {
     try { if (ls) ls.removeItem(key); else delete mem[key]; } catch (e) {}
+  }
+
+  // ── 읽음 기록 · 회독/연간 몇 독 (v1.4.0) ──────────────────────────
+  // kb.read.v1: { "1:1": { count: 2, years: { "2026": 2, "2025": 1 }, last: 1797592764696 }, … }
+  //  - count: 이 장을 누적으로 읽은 횟수(정수 >= 1, 항목이 없으면 0)
+  //  - years: 연도별 읽은 횟수 { "2026": n, … }  (합 = count)
+  //  - v1.3.1 이하 호환: 값이 숫자(timestamp) 또는 true/불리언이면 count=1 · 그 해 1회로 자동 이전한다.
+  var CANON_CHAPTERS = [
+    50, 40, 27, 36, 34, 24, 21, 4, 31, 24, 22, 25, 29, 36, 10, 13, 10, 42, 150, 31,
+    12, 8, 66, 52, 5, 48, 12, 14, 3, 9, 1, 4, 7, 3, 3, 3, 2, 14, 4, 28,
+    16, 24, 21, 28, 16, 16, 13, 6, 6, 4, 4, 5, 3, 6, 4, 3, 1, 13, 5, 5,
+    3, 5, 1, 1, 1, 22
+  ]; // 66권 정경 장 수 — 합계 1,189장
+  var TOTAL_CHAPTERS = 1189;
+
+  function currentYear(now) { return (now ? new Date(now) : new Date()).getFullYear(); }
+  function yearOfTs(ts) {
+    var n = Number(ts);
+    if (!(n > 0) || !isFinite(n)) return currentYear();
+    if (n > 1e9 && n < 1e10) n = n * 1000;      // 초 단위 timestamp 도 허용
+    var y = new Date(n).getFullYear();
+    return (y >= 1900 && y <= 2200) ? y : currentYear();
+  }
+  function normalizeCount(n) {
+    n = Math.floor(Number(n));
+    return (n > 0 && isFinite(n)) ? n : 0;
+  }
+  function cleanReadKey(k) {
+    var m = /^(\d{1,2}):(\d{1,3})$/.exec(String(k == null ? '' : k));
+    if (!m) return null;
+    var b = +m[1], c = +m[2];
+    if (!(b >= 1 && b <= 66)) return null;
+    if (!(c >= 1 && c <= CANON_CHAPTERS[b - 1])) return null;
+    return b + ':' + c;
+  }
+  function normalizeYears(obj, count, fallbackYear) {
+    var out = {}, sum = 0;
+    if (obj && typeof obj === 'object') {
+      Object.keys(obj).forEach(function (k) {
+        var y = parseInt(k, 10);
+        var v = normalizeCount(obj[k]);
+        if (y >= 1900 && y <= 2200 && v > 0) {
+          var ys = String(y);
+          out[ys] = (out[ys] || 0) + v;
+          sum += v;
+        }
+      });
+    }
+    if (sum === 0 && count > 0) {
+      out[String(fallbackYear)] = count;
+      sum = count;
+    }
+    return { years: out, sum: sum };
+  }
+  // 옛 형식(숫자·불리언)과 새 형식({count, years, last})을 모두 { count, years, last } 로 정규화.
+  // 읽음이 0이면 null.
+  function normalizeReadEntry(value, year) {
+    var curY = year != null && isFinite(parseInt(year, 10)) ? parseInt(year, 10) : currentYear();
+    var count = 0, years = {}, last = 0, ny;
+    if (value === true) {
+      count = 1; years[String(curY)] = 1; last = Date.now();
+    } else if (typeof value === 'number') {
+      if (!(value > 0) || !isFinite(value)) return null;
+      last = value; count = 1; years[String(yearOfTs(value))] = 1;
+    } else if (value && typeof value === 'object') {
+      if (value.count != null) {
+        count = normalizeCount(value.count);
+        last = normalizeCount(value.last || value.ts || value.t || 0);
+        ny = normalizeYears(value.years, count, last ? yearOfTs(last) : curY);
+        years = ny.years;
+        count = ny.sum;                       // years 합과 count 를 일치시킨다
+      } else if (value.ts != null || value.t != null) {
+        last = normalizeCount(value.ts || value.t);
+        if (!last) return null;
+        count = 1; years[String(yearOfTs(last))] = 1;
+      } else if (value.years && typeof value.years === 'object') {
+        ny = normalizeYears(value.years, 0, curY);
+        years = ny.years; count = ny.sum; last = normalizeCount(value.last || 0);
+      }
+    }
+    if (count <= 0) return null;
+    return { count: count, years: years, last: last };
+  }
+
+  var readMap = null;
+  function loadReadMap() {
+    if (readMap) return readMap;
+    var raw = load(KEYS.read, {});
+    var out = {}, dirty = false;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      Object.keys(raw).forEach(function (k) {
+        var key = cleanReadKey(k);
+        if (!key) { dirty = true; return; }
+        var v = raw[k];
+        var ent = normalizeReadEntry(v);
+        if (!ent) { dirty = true; return; }
+        if (!(v && typeof v === 'object' && typeof v.count === 'number' && v.years && typeof v.years === 'object')) dirty = true;
+        if (key !== k) dirty = true;
+        out[key] = ent;
+      });
+    } else if (raw != null && typeof raw === 'object') { dirty = true; }
+    readMap = out;
+    if (dirty) save(KEYS.read, readMap);   // 옛 데이터 → 새 형식으로 자동 이전 저장
+    return readMap;
+  }
+  function saveReadMap() { return save(KEYS.read, loadReadMap()); }
+  function getReadMap() { return loadReadMap(); }
+  function cloneReadMap() { return JSON.parse(JSON.stringify(loadReadMap())); }
+  function setReadMap(map) {
+    var out = {};
+    if (map && typeof map === 'object') {
+      Object.keys(map).forEach(function (k) {
+        var key = cleanReadKey(k);
+        if (!key) return;
+        var ent = normalizeReadEntry(map[k]);
+        if (ent) out[key] = ent;
+      });
+    }
+    readMap = out;
+    saveReadMap();
+    return readMap;
+  }
+  function getReadEntry(b, c) {
+    var key = cleanReadKey(b + ':' + c);
+    if (!key) return null;
+    return loadReadMap()[key] || null;
+  }
+  function getChapterReadCount(b, c) {
+    var e = getReadEntry(b, c);
+    return e ? e.count : 0;
+  }
+  function getChapterYearReadCount(b, c, year) {
+    var e = getReadEntry(b, c);
+    if (!e) return 0;
+    var y = String(year != null ? parseInt(year, 10) : currentYear());
+    return e.years[y] || 0;
+  }
+  function incrementRead(b, c, year) {
+    var key = cleanReadKey(b + ':' + c);
+    if (!key) return 0;
+    var m = loadReadMap();
+    var y = String(year != null && isFinite(parseInt(year, 10)) ? parseInt(year, 10) : currentYear());
+    var e = m[key] || { count: 0, years: {}, last: 0 };
+    e.count += 1;
+    e.years[y] = (e.years[y] || 0) + 1;
+    e.last = Date.now();
+    m[key] = e;
+    saveReadMap();
+    return e.count;
+  }
+  function decrementRead(b, c, year) {
+    var key = cleanReadKey(b + ':' + c);
+    if (!key) return 0;
+    var m = loadReadMap();
+    var e = m[key];
+    if (!e || e.count <= 0) return 0;
+    var y = (year != null && isFinite(parseInt(year, 10))) ? String(parseInt(year, 10)) : null;
+    if (!y || !(e.years[y] > 0)) {
+      // 지정한 해(없으면 가장 최근 연도)에서 1회 차감
+      var ks = Object.keys(e.years).filter(function (k) { return e.years[k] > 0; }).sort();
+      y = ks.length ? ks[ks.length - 1] : null;
+    }
+    e.count -= 1;
+    if (y && e.years[y] > 0) e.years[y] -= 1;
+    if (y && !(e.years[y] > 0)) delete e.years[y];
+    if (e.count <= 0) {
+      delete m[key];
+      saveReadMap();
+      return 0;
+    }
+    // years 합이 count 와 어긋나지 않게 보정
+    var sum = 0;
+    Object.keys(e.years).forEach(function (k) { sum += e.years[k]; });
+    if (sum !== e.count) {
+      if (sum > e.count) {
+        var over = sum - e.count;
+        Object.keys(e.years).sort().reverse().forEach(function (k) {
+          if (over <= 0) return;
+          var cut = Math.min(e.years[k], over);
+          e.years[k] -= cut; over -= cut;
+          if (e.years[k] <= 0) delete e.years[k];
+        });
+      } else {
+        var yy = String(yearOfTs(e.last || Date.now()));
+        e.years[yy] = (e.years[yy] || 0) + (e.count - sum);
+      }
+    }
+    m[key] = e;
+    saveReadMap();
+    return e.count;
+  }
+  function toggleRead(b, c, year) {
+    var cur = getChapterReadCount(b, c);
+    if (cur === 0) return incrementRead(b, c, year);
+    return decrementRead(b, c, year);
+  }
+  function clearRead(b, c) {
+    var key = cleanReadKey(b + ':' + c);
+    if (!key) return false;
+    var m = loadReadMap();
+    if (!m[key]) return false;
+    delete m[key];
+    saveReadMap();
+    return true;
+  }
+  function setReadEntry(b, c, value, year) {
+    var key = cleanReadKey(b + ':' + c);
+    if (!key) return null;
+    var m = loadReadMap();
+    var ent = normalizeReadEntry(value, year);
+    if (!ent) { delete m[key]; saveReadMap(); return null; }
+    m[key] = ent;
+    saveReadMap();
+    return ent;
+  }
+  // 연도별·누적 완독(몇 독) 통계. 1,189장 모두를 k번 이상 읽으면 k독.
+  function getReadingStats(year) {
+    var y = (year != null && isFinite(parseInt(year, 10))) ? parseInt(year, 10) : currentYear();
+    var ys = String(y);
+    var m = loadReadMap();
+    var totalCompleteReads = Infinity, yearCompleteReads = Infinity;
+    var yearTotalChapterReads = 0, totalChapterReads = 0, readChapters = 0, yearReadChapters = 0;
+    var b, c, key, ent, cnt, yc;
+    for (b = 1; b <= 66; b++) {
+      for (c = 1; c <= CANON_CHAPTERS[b - 1]; c++) {
+        ent = m[b + ':' + c];
+        cnt = ent ? ent.count : 0;
+        yc = ent ? (ent.years[ys] || 0) : 0;
+        if (cnt < totalCompleteReads) totalCompleteReads = cnt;
+        if (yc < yearCompleteReads) yearCompleteReads = yc;
+        if (cnt > 0) readChapters++;
+        if (yc > 0) yearReadChapters++;
+        totalChapterReads += cnt;
+        yearTotalChapterReads += yc;
+      }
+    }
+    if (!isFinite(totalCompleteReads)) totalCompleteReads = 0;
+    if (!isFinite(yearCompleteReads)) yearCompleteReads = 0;
+    var currentRound = totalCompleteReads + 1;
+    var yearCurrentRound = yearCompleteReads + 1;
+    var currentRoundDone = 0, yearCurrentRoundDone = 0;
+    for (b = 1; b <= 66; b++) {
+      for (c = 1; c <= CANON_CHAPTERS[b - 1]; c++) {
+        ent = m[b + ':' + c];
+        if (!ent) continue;
+        if (ent.count >= currentRound) currentRoundDone++;
+        if ((ent.years[ys] || 0) >= yearCurrentRound) yearCurrentRoundDone++;
+      }
+    }
+    return {
+      year: y,
+      totalChapters: TOTAL_CHAPTERS,
+      totalCompleteReads: totalCompleteReads,
+      currentRound: currentRound,
+      currentRoundDone: currentRoundDone,
+      yearCompleteReads: yearCompleteReads,
+      yearCurrentRound: yearCurrentRound,
+      yearCurrentRoundDone: yearCurrentRoundDone,
+      yearTotalChapterReads: yearTotalChapterReads,
+      totalChapterReads: totalChapterReads,
+      readChapters: readChapters,
+      yearReadChapters: yearReadChapters
+    };
   }
 
   // ── IndexedDB (내 성경 번역본 + AI 음성 캐시) ─────────────────
@@ -199,6 +462,23 @@
     load: load,
     save: save,
     remove: remove,
+    // 읽음 횟수 · 연도별 기록 · 몇 독 통계 (v1.4.0)
+    CANON_CHAPTERS: CANON_CHAPTERS,
+    TOTAL_CHAPTERS: TOTAL_CHAPTERS,
+    normalizeReadEntry: normalizeReadEntry,
+    getReadMap: getReadMap,
+    cloneReadMap: cloneReadMap,
+    setReadMap: setReadMap,
+    saveReadMap: saveReadMap,
+    getReadEntry: getReadEntry,
+    getChapterReadCount: getChapterReadCount,
+    getChapterYearReadCount: getChapterYearReadCount,
+    incrementRead: incrementRead,
+    decrementRead: decrementRead,
+    toggleRead: toggleRead,
+    clearRead: clearRead,
+    setReadEntry: setReadEntry,
+    getReadingStats: getReadingStats,
     // 이어 듣기 위치 (localStorage kb.ttsResume.v1)
     getTtsResume: getTtsResume,
     setTtsResume: setTtsResume,

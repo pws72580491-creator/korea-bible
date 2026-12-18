@@ -59,12 +59,55 @@
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
   }
 
+  // ── 회독(몇 독) · 연간 몇 독 표시 문구 (v1.4.0) ───────────────────────
+  function fmtNum(n) {
+    n = Number(n) || 0;
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+  function pct1(n, d) {
+    return d ? (Math.round(n / d * 1000) / 10).toFixed(1) : '0.0';
+  }
+  // 예: "2026년 0독 (현재 1독 진행 · 12 / 1,189장 · 1.0%)"
+  //     "2026년 1독 완료 · 2독 진행 중 (15 / 1,189장 · 1.3%)"
+  function yearRoundText(st) {
+    var done = st.yearCurrentRoundDone || 0;
+    var total = st.totalChapters || 0;
+    var pct = pct1(done, total);
+    if (st.yearCompleteReads > 0) {
+      return st.year + '년 ' + st.yearCompleteReads + '독 완료 · ' + st.yearCurrentRound + '독 진행 중 (' +
+        fmtNum(done) + ' / ' + fmtNum(total) + '장 · ' + pct + '%)';
+    }
+    return st.year + '년 0독 (현재 ' + st.yearCurrentRound + '독 진행 · ' +
+      fmtNum(done) + ' / ' + fmtNum(total) + '장 · ' + pct + '%)';
+  }
+  // 예: "누적 총 0독 · 1독 진행 중 (12 / 1,189장)" / "누적 총 1독 · 2독 진행 중 (15 / 1,189장)"
+  function totalRoundText(st) {
+    var done = st.currentRoundDone || 0;
+    var total = st.totalChapters || 0;
+    return '누적 총 ' + (st.totalCompleteReads || 0) + '독 · ' + st.currentRound + '독 진행 중 (' +
+      fmtNum(done) + ' / ' + fmtNum(total) + '장)';
+  }
+  // 예: "올해 총 12장 읽음"
+  function yearReadsText(st) {
+    return '올해 총 ' + fmtNum(st.yearTotalChapterReads) + '장 읽음';
+  }
+  // 진도 막대 너비(%) — 올해 진행 중인 독의 장 수 기준
+  function yearRoundPct(st) {
+    var total = st.totalChapters || 0;
+    return total ? Math.round((st.yearCurrentRoundDone || 0) / total * 1000) / 10 : 0;
+  }
+
   root.BPlan = {
     TOTAL_DAYS: TOTAL_DAYS,
     build: build,
     label: label,
     bookName: bookName,
     dayNumberFor: dayNumberFor,
-    todayStr: todayStr
+    todayStr: todayStr,
+    fmtNum: fmtNum,
+    yearRoundText: yearRoundText,
+    totalRoundText: totalRoundText,
+    yearReadsText: yearReadsText,
+    yearRoundPct: yearRoundPct
   };
 })(typeof window !== 'undefined' ? window : globalThis);

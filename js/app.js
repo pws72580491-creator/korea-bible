@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.3.1 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.4.0 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -8,7 +8,7 @@
   var Plan = window.BPlan;
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.3.1';
+  var APP_VERSION = '1.4.0';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -42,7 +42,6 @@
   };
 
   var settings = loadSettings();
-  var readMap = Store.load(Store.KEYS.read, {}) || {};
   var marksMap = Store.load(Store.KEYS.marks, {}) || {};
   var customMeta = Store.load(Store.KEYS.customMeta, []) || [];
   if (!Array.isArray(customMeta)) customMeta = [];
@@ -99,7 +98,6 @@
     return d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate());
   }
   function saveSettings() { Store.save(Store.KEYS.settings, settings); }
-  function saveRead() { Store.save(Store.KEYS.read, readMap); }
   function saveMarks() { Store.save(Store.KEYS.marks, marksMap); }
   function saveCustomMeta() { Store.save(Store.KEYS.customMeta, customMeta); }
 
@@ -204,24 +202,21 @@
   }
 
   // ══════════════════════════════════════════════════════════════════
-  // 읽음 기록 · 진행률
+  // 읽음 기록 · 회독(몇 독) · 진행률 (v1.4.0: Store 가 읽음 데이터를 관리)
   // ══════════════════════════════════════════════════════════════════
   function rkey(b, c) { return b + ':' + c; }
-  function isRead(b, c) { return !!readMap[rkey(b, c)]; }
-  function setReadFlag(b, c, val) {
-    if (val) readMap[rkey(b, c)] = Date.now(); else delete readMap[rkey(b, c)];
-  }
+  function isRead(b, c) { return Store.getChapterReadCount(b, c) > 0; }
+  function readCount(b, c) { return Store.getChapterReadCount(b, c); }
   function computeProgress() {
     if (!KRV) return { ot: 0, nt: 0, all: 0, otTotal: 0, ntTotal: 0, total: 0 };
+    var map = Store.getReadMap();
     var ot = 0, nt = 0;
-    Object.keys(readMap).forEach(function (k) {
-      if (!readMap[k]) return;
-      var p = k.split(':'); var b = +p[0], c = +p[1];
-      if (!(b >= 1 && b <= 66)) return;
-      var max = canonicalCount(b);
-      if (!(c >= 1 && c <= max)) return;
-      if (b <= 39) ot++; else nt++;
-    });
+    for (var i = 0; i < canonicalChapters.length; i++) {
+      var it = canonicalChapters[i];
+      var ent = map[it.b + ':' + it.c];
+      if (!ent || !(ent.count > 0)) continue;
+      if (it.b <= 39) ot++; else nt++;
+    }
     return { ot: ot, nt: nt, all: ot + nt, otTotal: totals.ot, ntTotal: totals.nt, total: totals.all };
   }
   function pct(n, d) { return d ? Math.round(n / d * 1000) / 10 : 0; }
@@ -237,6 +232,8 @@
 
   function progressCardHTML(title) {
     var p = computeProgress();
+    var rs = Store.getReadingStats(new Date().getFullYear());
+    var rsPct = Plan.yearRoundPct ? Plan.yearRoundPct(rs) : pct(rs.yearCurrentRoundDone, rs.totalChapters);
     function row(cls, name, n, total) {
       var pc = pct(n, total);
       return '<div class="pg-row ' + cls + '"><span class="pg-name">' + name + '</span>' +
@@ -244,6 +241,12 @@
         '<span class="pg-num">' + n + ' / ' + total + '장 (' + pc + '%)</span></div>';
     }
     return '<div class="pc-title">' + esc(title) + '</div>' +
+      '<div class="read-stats" data-year="' + rs.year + '">' +
+        '<div class="rs-line rs-year-text" data-testid="rs-year">' + esc(Plan.yearRoundText(rs)) + '</div>' +
+        '<div class="rs-bar"><span style="width:' + rsPct + '%"></span></div>' +
+        '<div class="rs-line rs-total-text" data-testid="rs-total">' + esc(Plan.totalRoundText(rs)) + '</div>' +
+        '<div class="rs-line rs-year-total-text" data-testid="rs-year-total">' + esc(Plan.yearReadsText(rs)) + '</div>' +
+      '</div>' +
       row('ot', '구약', p.ot, p.otTotal) +
       row('nt', '신약', p.nt, p.ntTotal) +
       row('all', '전체', p.all, p.total);
@@ -420,11 +423,26 @@
     var bp = $('btn-prev'), bn = $('btn-next');
     bp.disabled = !prev;
     bn.disabled = !next;
-    var read = isRead(b, c);
-    $('btn-read-toggle').setAttribute('aria-pressed', read ? 'true' : 'false');
-    $('read-toggle-label').textContent = read ? '읽음 완료' : '이 장을 읽었어요';
+    var cnt = readCount(b, c);
+    var read = cnt > 0;
+    var toggle = $('btn-read-toggle');
+    toggle.setAttribute('aria-pressed', read ? 'true' : 'false');
+    toggle.setAttribute('aria-label', read ? ('읽음 ' + cnt + '회 · 누르면 1회 취소') : '읽음 체크 (이 장을 읽었어요)');
+    $('read-toggle-label').textContent = read ? ('읽음 (' + cnt + '회)') : '읽음 체크';
+    var ctl = $('read-count-ctl');
+    if (ctl) ctl.hidden = !read;
+    var minus = $('btn-read-minus');
+    if (minus) minus.disabled = cnt <= 0;
     $('foot-ref').textContent = activeTranslationName() + ' · ' + bookName(b) + ' ' + c + '장' +
       (next ? '' : ' · 마지막 장');
+  }
+
+  // 읽음(횟수)이 바뀌었을 때 보고 있는 화면의 표시를 한 번에 갱신
+  function refreshAfterReadChange() {
+    updateFooter();
+    updateGlobalProgress();
+    if (activeView === 'library') renderLibrary();
+    if (activeView === 'plan') renderPlan();
   }
 
   function openChapter(b, c, opts) {
@@ -446,16 +464,41 @@
     }
   }
 
+  // 읽음 버튼: 0회 → 1회 체크 · 1회 → 취소(0회) · 2회 이상 → 실수로 지우지 않게 안내
   function toggleReadCurrent() {
     var b = current.b, c = current.c;
-    var val = !isRead(b, c);
-    setReadFlag(b, c, val);
-    saveRead();
-    updateFooter();
-    updateGlobalProgress();
-    if (activeView === 'library') renderLibrary();
-    if (activeView === 'plan') renderPlan();
-    toast(val ? '「' + bookName(b) + ' ' + c + '장」 읽음으로 표시했습니다' : '읽음 표시를 해제했습니다');
+    var before = readCount(b, c);
+    if (before === 0) {
+      var n = Store.incrementRead(b, c);
+      refreshAfterReadChange();
+      toast('「' + bookName(b) + ' ' + c + '장」 읽음 (' + n + '회)');
+      return;
+    }
+    if (before === 1) {
+      Store.decrementRead(b, c);
+      refreshAfterReadChange();
+      toast('「' + bookName(b) + ' ' + c + '장」 읽음 표시를 해제했습니다');
+      return;
+    }
+    toast('이미 ' + before + '회 읽은 장입니다 · − / +1회 버튼으로 조절하세요', 2600);
+  }
+
+  // 「+1회」 — 한 번 더 읽음(회독) 추가
+  function addReadCurrent() {
+    var b = current.b, c = current.c;
+    var n = Store.incrementRead(b, c);
+    refreshAfterReadChange();
+    toast('「' + bookName(b) + ' ' + c + '장」 읽음 (' + n + '회)');
+  }
+
+  // 「−」 — 읽은 횟수 1회 줄이기 (0이 되면 읽음 해제)
+  function subtractReadCurrent() {
+    var b = current.b, c = current.c;
+    var before = readCount(b, c);
+    if (before <= 0) return;
+    var n = Store.decrementRead(b, c);
+    refreshAfterReadChange();
+    toast(n > 0 ? ('「' + bookName(b) + ' ' + c + '장」 읽음 (' + n + '회)') : ('「' + bookName(b) + ' ' + c + '장」 읽음 표시를 해제했습니다'));
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -717,14 +760,19 @@
       },
       onEnd: function () {
         // 현재 장을 끝까지 읽음 → 다음 장 자동 넘김
+        // v1.4.0: 마지막 절까지 다 들었을 때(onEnd)만 자동으로 읽음 +1.
+        // 중간에 ⏹ 정지·일시정지는 TTS 가 onEnd 를 부르지 않으므로 체크되지 않는다.
         if (!ttsPos) { updateTtsBar(); return; }
         var from = ttsPos;
+        var newCount = Store.incrementRead(from.b, from.c);
+        var readNote = '「' + bookName(from.b) + ' ' + from.c + '장」 읽음 (' + newCount + '회)';
         if (!settings.ttsAutoNext) {
           // 한 장을 끝까지 다 들었으면 이어 듣기 위치를 지운다 (다음엔 1절부터) — v1.3.1
           clearTtsResumeFor(from.b, from.c);
           ttsPos = null;
           updateTtsBar();
-          toast('이 장을 다 읽었습니다');
+          refreshAfterReadChange();   // 읽음 횟수·진도 즉시 갱신
+          toast('이 장을 다 읽었습니다 · ' + readNote, 2600);
           return;
         }
         var next = adjacent(from.b, from.c, 1);
@@ -734,16 +782,19 @@
           clearTtsResumeFor(from.b, from.c);
           ttsPos = null;
           updateTtsBar();
-          toast('마지막 장까지 다 읽었습니다');
+          refreshAfterReadChange();
+          toast('마지막 장까지 다 읽었습니다 · ' + readNote, 2600);
           return;
         }
         openChapter(next.b, next.c, { keepTts: true });
+        refreshAfterReadChange();   // 화면 헤더·진도 표시 즉시 갱신
         if (chapterVerses.length) {
           // 자동 넘김으로 다음 장 1절이 시작되면 이어 듣기 위치도 새 장 1절로 갱신된다
           if (Store.setTtsResume) Store.setTtsResume({ book: next.b, chapter: next.c, verse: 1, ts: Date.now() });
           startTtsForChapter(0);
+          toast(readNote + ' · ' + bookName(next.b) + ' ' + next.c + '장으로 넘어갑니다', 2600);
         }
-        else { ttsPos = null; updateTtsBar(); }
+        else { ttsPos = null; updateTtsBar(); toast(readNote, 2600); }
       }
     });
   }
@@ -899,7 +950,8 @@
     cont.textContent = '';
     var cwrap = el('span');
     cwrap.appendChild(el('span', '', '이어서 읽기 · ' + bookName(current.b) + ' ' + current.c + '장'));
-    cwrap.appendChild(el('span', 'cb-sub', activeTranslationName() + ' · ' + (isRead(current.b, current.c) ? '읽음 완료' : '아직 읽지 않음')));
+    var curCnt = readCount(current.b, current.c);
+    cwrap.appendChild(el('span', 'cb-sub', activeTranslationName() + ' · ' + (curCnt > 0 ? '읽음 ' + curCnt + '회' : '아직 읽지 않음')));
     cont.appendChild(cwrap);
     cont.appendChild(svgIcon('chev-right'));
 
@@ -913,8 +965,9 @@
       var isOt = bk.testament === 'OT';
       if ((libTestament === 'OT') !== isOt) return;
       var total = bk.chapters.length;
-      var readN = 0;
-      for (var c = 1; c <= total; c++) if (isRead(bk.id, c)) readN++;
+      var readN = 0, multiN = 0;
+      for (var c = 1; c <= total; c++) { var rc = readCount(bk.id, c); if (rc > 0) readN++; if (rc >= 2) multiN++; }
+      var bookMeta = total + '장 · 읽음 ' + readN + '장' + (multiN ? ' · 2회 이상 ' + multiN + '장' : '');
 
       var item = el('div', 'book-item');
       item.dataset.book = String(bk.id);
@@ -924,7 +977,7 @@
       row.appendChild(el('span', 'book-abbr', bk.abbr));
       var info = el('span', 'book-info');
       info.appendChild(el('span', 'book-name', bk.name));
-      info.appendChild(el('span', 'book-meta', total + '장 · 읽음 ' + readN + '장'));
+      info.appendChild(el('span', 'book-meta', bookMeta));
       var mini = el('div', 'book-mini');
       var span = el('span'); span.style.width = (total ? Math.round(readN / total * 100) : 0) + '%';
       mini.appendChild(span);
@@ -949,12 +1002,20 @@
         item.classList.add('open');
         var grid = el('div', 'chapter-grid');
         for (var ch = 1; ch <= total; ch++) {
+          var cnt = readCount(bk.id, ch);
           var cb = el('button', 'ch-btn', String(ch));
           cb.type = 'button';
-          if (isRead(bk.id, ch)) cb.classList.add('read');
+          if (cnt > 0) cb.classList.add('read');
+          if (cnt >= 2) cb.classList.add('multi');
           if (current.b === bk.id && current.c === ch) cb.classList.add('current');
           if (!activeHasChapter(bk.id, ch)) cb.classList.add('missing');
-          cb.setAttribute('aria-label', bk.name + ' ' + ch + '장' + (isRead(bk.id, ch) ? ' (읽음)' : ''));
+          if (cnt > 0) cb.dataset.count = String(cnt);
+          if (cnt >= 2) {
+            // 2회 이상 읽은 장은 작은 숫자 배지로 횟수를 보여준다
+            var badge = el('span', 'ch-badge', cnt > 99 ? '99+' : String(cnt));
+            cb.appendChild(badge);
+          }
+          cb.setAttribute('aria-label', bk.name + ' ' + ch + '장' + (cnt > 0 ? ' (읽음 ' + cnt + '회)' : ''));
           (function (bb, cc) {
             cb.addEventListener('click', function () { openChapter(bb, cc); });
           })(bk.id, ch);
@@ -1049,10 +1110,13 @@
   function toggleDay(d) {
     var items = planDays[d - 1].items;
     var all = dayAllRead(d);
-    items.forEach(function (it) { setReadFlag(it.b, it.c, !all); });
-    saveRead();
+    items.forEach(function (it) {
+      if (all) Store.clearRead(it.b, it.c);
+      else if (Store.getChapterReadCount(it.b, it.c) === 0) Store.incrementRead(it.b, it.c);
+    });
     renderPlan();
     updateGlobalProgress();
+    if (activeView === 'reader') updateFooter();
     toast(all ? d + '일차 읽음 표시를 해제했습니다' : d + '일차(' + items.length + '장)를 읽음으로 표시했습니다');
   }
 
@@ -1766,7 +1830,7 @@
   function exportBackup() {
     var data = {
       app: 'KoreaBible',
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       settings: {
         fontSize: settings.fontSize,
@@ -1784,7 +1848,7 @@
         autoScrollSpeed: settings.autoScrollSpeed
       },
       plan: { start: settings.planStart },
-      read: readMap,
+      read: Store.cloneReadMap(),   // v1.4.0: { count, years, last } — 읽은 횟수·연도별 기록 포함
       marks: marksMap
     };
     var blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
@@ -1796,7 +1860,7 @@
     document.body.appendChild(a);
     a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); if (a.parentNode) a.parentNode.removeChild(a); }, 1500);
-    toast('백업 파일을 내보냈습니다 (' + Object.keys(readMap).length + '장 읽음 · ' + Object.keys(marksMap).length + '개 표시)');
+    toast('백업 파일을 내보냈습니다 (' + Object.keys(Store.getReadMap()).length + '장 읽음 · ' + Object.keys(marksMap).length + '개 표시)');
   }
 
   function importBackupFile(file) {
@@ -1813,20 +1877,25 @@
       Object.keys(inRead).forEach(function (k) {
         if (!/^\d{1,2}:\d{1,3}$/.test(k)) return;
         var p = k.split(':'), b = +p[0], c = +p[1];
-        if (b >= 1 && b <= 66 && c >= 1 && c <= canonicalCount(b)) { readN++; }
+        if (b >= 1 && b <= 66 && c >= 1 && c <= canonicalCount(b) && Store.normalizeReadEntry(inRead[k])) { readN++; }
       });
       Object.keys(inMarks).forEach(function (k) {
         if (!/^\d{1,2}:\d{1,3}:\d{1,3}$/.test(k)) return;
         var p = k.split(':'), b = +p[0], c = +p[1], v = +p[2];
         if (b >= 1 && b <= 66 && c >= 1 && c <= canonicalCount(b) && v >= 1 && v <= 300) markN++;
       });
-      var msg = '백업 파일을 불러옵니다.\n읽음 ' + readN + '장 · 표시 ' + markN + '개\n\n기존 기록에 합칩니다(같은 절은 백업 내용으로 덮어씀). 계속할까요?';
+      var msg = '백업 파일을 불러옵니다.\n읽음 ' + readN + '장 · 표시 ' + markN + '개\n\n기존 기록에 합칩니다(같은 절은 백업 내용으로 덮어씀). 읽은 횟수·연도별 기록도 함께 복원됩니다. 계속할까요?';
       if (!window.confirm(msg)) return;
+      // v1.4.0: 새 형식({count, years})과 옛 형식(숫자 timestamp) 모두 정규화해 병합한다
+      var mergedRead = Store.cloneReadMap();
       Object.keys(inRead).forEach(function (k) {
         if (!/^\d{1,2}:\d{1,3}$/.test(k)) return;
         var p = k.split(':'), b = +p[0], c = +p[1];
-        if (b >= 1 && b <= 66 && c >= 1 && c <= canonicalCount(b)) readMap[k] = inRead[k] || Date.now();
+        if (!(b >= 1 && b <= 66 && c >= 1 && c <= canonicalCount(b))) return;
+        var ent = Store.normalizeReadEntry(inRead[k]);
+        if (ent) mergedRead[k] = ent;
       });
+      Store.setReadMap(mergedRead);
       Object.keys(inMarks).forEach(function (k) {
         if (!/^\d{1,2}:\d{1,3}:\d{1,3}$/.test(k)) return;
         var p = k.split(':'), b = +p[0], c = +p[1], v = +p[2];
@@ -1865,7 +1934,7 @@
       if (data.plan && typeof data.plan.start === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.plan.start)) {
         settings.planStart = data.plan.start;
       }
-      saveSettings(); saveRead(); saveMarks();
+      saveSettings(); saveMarks();
       TTS.setRate(settings.ttsRate);
       TTS.setVoice(settings.ttsVoice);
       TTS.setEngine(settings.ttsEngine);
@@ -1878,7 +1947,7 @@
       else if (activeView === 'library') renderLibrary();
       else if (activeView === 'plan') renderPlan();
       else if (activeView === 'marks') renderMarks();
-      updateGlobalProgress();
+      refreshAfterReadChange();
       toast('복원 완료: 읽음 ' + readN + '장 · 표시 ' + markN + '개');
     }).catch(function (err) {
       toast('복원하지 못했습니다: ' + (err && err.message ? err.message : err));
@@ -1906,6 +1975,8 @@
     $('btn-prev').addEventListener('click', function () { var p = adjacent(current.b, current.c, -1); if (p) openChapter(p.b, p.c); });
     $('btn-next').addEventListener('click', function () { var n = adjacent(current.b, current.c, 1); if (n) openChapter(n.b, n.c); });
     $('btn-read-toggle').addEventListener('click', toggleReadCurrent);
+    $('btn-read-plus').addEventListener('click', addReadCurrent);
+    $('btn-read-minus').addEventListener('click', subtractReadCurrent);
     $('btn-listen').addEventListener('click', function () {
       if (TTS.isPlaying() && ttsPos && ttsPos.b === current.b && ttsPos.c === current.c) {
         TTS.toggle();
