@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.4.0 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.5.0 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -8,7 +8,7 @@
   var Plan = window.BPlan;
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.4.0';
+  var APP_VERSION = '1.5.0';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -21,12 +21,53 @@
   var VIEW_TITLES = { library: '성경 목차', plan: '365일 통독표', search: '본문 검색', marks: '보관함' };
   var SEARCH_LIMIT = 150;
 
+  // v1.5.0: 무료 오픈 라이선스(SIL OFL 1.1) 본문 글꼴 6종 — 고른 글꼴만 지연 로드한다
+  var DEFAULT_FONT = 'gowun-batang';                     // 기본 글꼴
+  var FONT_SAMPLE = '여호와는 나의 목자시니';              // 글꼴 카드 미리보기 문구
+  var FONT_OPTIONS = [
+    {
+      id: 'gowun-batang', name: '고운바탕', desc: '따뜻하고 눈이 편한 바탕체',
+      stack: '"Gowun Batang", "Nanum Myeongjo", "AppleMyungjo", "Batang", "바탕", "Gungsuh", Georgia, serif',
+      family: 'Gowun Batang', google: 'Gowun+Batang:wght@400;700'
+    },
+    {
+      id: 'noto-serif', name: 'Noto Serif KR', desc: '정갈한 기본 명조체',
+      stack: '"Noto Serif KR", "Nanum Myeongjo", "AppleMyungjo", "Batang", "바탕", "Gungsuh", Georgia, serif',
+      family: 'Noto Serif KR', google: 'Noto+Serif+KR:wght@400;700'
+    },
+    {
+      id: 'maruburi', name: '마루부리', desc: '또렷한 화면용 명조',
+      stack: '"MaruBuri", "Nanum Myeongjo", "AppleMyungjo", "Batang", "바탕", "Gungsuh", Georgia, serif',
+      family: 'MaruBuri', preconnect: 'https://hangeul.pstatic.net',
+      fontFace: '@font-face{font-family:"MaruBuri";font-style:normal;font-weight:400;font-display:swap;src:url(https://hangeul.pstatic.net/hangeul_static/webfont/MaruBuri/MaruBuri-Regular.woff2) format("woff2")}' +
+        '@font-face{font-family:"MaruBuri";font-style:normal;font-weight:700;font-display:swap;src:url(https://hangeul.pstatic.net/hangeul_static/webfont/MaruBuri/MaruBuri-Bold.woff2) format("woff2")}'
+    },
+    {
+      id: 'pretendard', name: 'Pretendard', desc: '깔끔하고 읽기 쉬운 고딕',
+      stack: '"Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "돋움", sans-serif',
+      family: 'Pretendard Variable', preconnect: 'https://cdn.jsdelivr.net',
+      href: 'https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css'
+    },
+    {
+      id: 'gowun-dodum', name: '고운돋움', desc: '부드러운 돋움체',
+      stack: '"Gowun Dodum", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "돋움", sans-serif',
+      family: 'Gowun Dodum', google: 'Gowun+Dodum'
+    },
+    {
+      id: 'system', name: '시스템 기본', desc: '기기 기본 글꼴 그대로',
+      stack: '-apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "돋움", sans-serif'
+    }
+  ];
+  var FONT_BY_ID = {};
+  FONT_OPTIONS.forEach(function (f) { FONT_BY_ID[f.id] = f; });
+
   var DEFAULTS = {
     translation: 'krv',            // 'krv' | 'custom'
     activeCustomId: null,
     fontSize: 18,
     lineHeight: 1.9,
     theme: 'light',
+    fontFamily: DEFAULT_FONT,      // v1.5.0: 본문 글꼴 (무료 오픈 라이선스 6종)
     ttsRate: 1.0,
     ttsAutoNext: true,
     ttsVoice: '',                  // 선택한 음성 voiceURI ('' = 자동)
@@ -111,6 +152,7 @@
     if (LH_STEPS.indexOf(Number(out.lineHeight)) === -1) out.lineHeight = 1.9;
     out.lineHeight = Number(out.lineHeight);
     if (!THEME_COLORS[out.theme]) out.theme = 'light';
+    if (!FONT_BY_ID[out.fontFamily]) out.fontFamily = DEFAULT_FONT;
     if (!(out.ttsRate >= 0.5 && out.ttsRate <= 2)) out.ttsRate = 1.0;
     if (typeof out.ttsAutoNext !== 'boolean') out.ttsAutoNext = true;
     if (typeof out.ttsVoice !== 'string') out.ttsVoice = '';
@@ -259,8 +301,130 @@
     document.documentElement.setAttribute('data-theme', settings.theme);
     document.documentElement.style.setProperty('--fs', settings.fontSize + 'px');
     document.documentElement.style.setProperty('--lh', String(settings.lineHeight));
+    applyFontFamily();
     var meta = $('meta-theme');
     if (meta) meta.setAttribute('content', THEME_COLORS[settings.theme] || '#fbfaf6');
+  }
+
+  // ── 본문 글꼴 6종 (v1.5.0) ─────────────────────────────────────────
+  // 고른 글꼴의 CSS만 동적으로 <link>/<style> 삽입하고, 나머지는 불러오지 않는다.
+  // 모든 웹폰트는 font-display: swap + 시스템 폰트 폴백이라 로딩 중·오프라인에서도 바로 읽힌다.
+  function activeFont() { return FONT_BY_ID[settings.fontFamily] || FONT_BY_ID[DEFAULT_FONT]; }
+
+  function addFontPreconnect(href, cors) {
+    if (!href || document.querySelector('link[data-kb-preconnect="' + href + '"]')) return;
+    var l = document.createElement('link');
+    l.rel = 'preconnect';
+    l.href = href;
+    if (cors) l.crossOrigin = 'anonymous';
+    l.setAttribute('data-kb-preconnect', href);
+    document.head.appendChild(l);
+  }
+
+  function preloadFontFace(f) {
+    if (!f || !f.family || !document.fonts || !document.fonts.load) return;
+    try { document.fonts.load('16px "' + f.family + '"', FONT_SAMPLE).catch(function () {}); } catch (e) {}
+  }
+
+  function ensureFontLoaded(f) {
+    if (!f || !f.family || f.id === 'system') return;  // 시스템 기본은 외부 로드 없음
+    if (document.getElementById('kb-font-' + f.id)) return;
+    // 오프라인이면 기기 기본 글꼴로 보여 주고, 다시 온라인이 될 때 불러온다(불필요한 실패 요청 방지)
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (f.google) {
+      // Google Fonts (css2 · display=swap · woff2 unicode-range 서브셋)
+      addFontPreconnect('https://fonts.googleapis.com', false);
+      addFontPreconnect('https://fonts.gstatic.com', true);
+      var link = document.createElement('link');
+      link.id = 'kb-font-' + f.id;
+      link.rel = 'stylesheet';
+      link.href = 'https://fonts.googleapis.com/css2?family=' + f.google + '&display=swap';
+      link.setAttribute('data-font', f.id);
+      link.addEventListener('load', function () { preloadFontFace(f); });
+      document.head.appendChild(link);
+    } else if (f.fontFace) {
+      // 자체 @font-face 선언 (네이버 마루부리 woff2 · hangeul.pstatic.net)
+      addFontPreconnect(f.preconnect, true);
+      var st = document.createElement('style');
+      st.id = 'kb-font-' + f.id;
+      st.setAttribute('data-font', f.id);
+      st.textContent = f.fontFace;
+      document.head.appendChild(st);
+      preloadFontFace(f);
+    } else if (f.href) {
+      // 외부 스타일시트 (Pretendard variable dynamic subset · jsDelivr)
+      addFontPreconnect(f.preconnect, true);
+      var sheet = document.createElement('link');
+      sheet.id = 'kb-font-' + f.id;
+      sheet.rel = 'stylesheet';
+      sheet.href = f.href;
+      sheet.setAttribute('data-font', f.id);
+      sheet.addEventListener('load', function () { preloadFontFace(f); });
+      document.head.appendChild(sheet);
+    }
+  }
+
+  function applyFontFamily() {
+    var f = activeFont();
+    document.documentElement.style.setProperty('--font-read', f.stack);
+    document.documentElement.setAttribute('data-font', f.id);
+    ensureFontLoaded(f);
+    syncFontUI();
+  }
+
+  function renderFontGrid(box) {
+    if (!box) return;
+    box.textContent = '';
+    FONT_OPTIONS.forEach(function (f) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'font-opt';
+      btn.setAttribute('data-font', f.id);
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', 'false');
+      btn.setAttribute('aria-label', f.name + ' (' + f.desc + ')');
+      var top = el('span', 'font-opt-top');
+      top.appendChild(el('span', 'font-opt-name', f.name));
+      if (f.id === DEFAULT_FONT) top.appendChild(el('span', 'font-opt-badge', '기본'));
+      btn.appendChild(top);
+      btn.appendChild(el('span', 'font-opt-desc', f.desc));
+      var sample = el('span', 'font-opt-sample', FONT_SAMPLE);
+      sample.style.fontFamily = f.stack;
+      btn.appendChild(sample);
+      var chk = el('span', 'font-opt-check');
+      chk.appendChild(svgIcon('check'));
+      btn.appendChild(chk);
+      box.appendChild(btn);
+    });
+  }
+
+  function syncFontUI() {
+    var cur = activeFont();
+    ['font-grid-settings', 'font-grid-quick'].forEach(function (gid) {
+      var box = $(gid);
+      if (!box) return;
+      var opts = box.querySelectorAll('.font-opt');
+      for (var i = 0; i < opts.length; i++) {
+        var on = opts[i].getAttribute('data-font') === cur.id;
+        opts[i].classList.toggle('active', on);
+        opts[i].setAttribute('aria-checked', on ? 'true' : 'false');
+      }
+    });
+    var val = $('st-font-val');
+    if (val) val.textContent = cur.name;
+    var ql = $('btn-font-quick-label');
+    if (ql) ql.textContent = cur.name;
+    var qb = $('btn-font-quick');
+    if (qb) qb.setAttribute('aria-label', '본문 글꼴 바꾸기 (현재: ' + cur.name + ')');
+  }
+
+  function setFontFamily(id) {
+    if (!FONT_BY_ID[id]) return;
+    var changed = settings.fontFamily !== id;
+    settings.fontFamily = id;
+    saveSettings();
+    applyFontFamily();
+    if (changed) toast('본문 글꼴: ' + FONT_BY_ID[id].name);
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -1797,6 +1961,7 @@
   }
 
   function syncSettingsUI() {
+    syncFontUI();
     renderFsUI();
     var lhBtns = $('st-lh').querySelectorAll('button');
     for (var i = 0; i < lhBtns.length; i++) lhBtns[i].classList.toggle('active', Number(lhBtns[i].dataset.lh) === settings.lineHeight);
@@ -1824,6 +1989,15 @@
   }
   function closeSettings() { $('settings-modal').hidden = true; }
 
+  // 읽기 화면 아래 「글꼴」 빠른 선택 시트 (v1.5.0)
+  function openFontSheet() {
+    syncFontUI();
+    $('font-modal').hidden = false;
+    var sheet = $('font-modal').querySelector('.sheet');
+    if (sheet) sheet.scrollTop = 0;
+  }
+  function closeFontSheet() { $('font-modal').hidden = true; }
+
   // ══════════════════════════════════════════════════════════════════
   // 백업 / 복원
   // ══════════════════════════════════════════════════════════════════
@@ -1836,6 +2010,7 @@
         fontSize: settings.fontSize,
         lineHeight: settings.lineHeight,
         theme: settings.theme,
+        fontFamily: settings.fontFamily,
         ttsRate: settings.ttsRate,
         ttsAutoNext: settings.ttsAutoNext,
         ttsVoice: settings.ttsVoice,
@@ -1921,6 +2096,7 @@
         if (FS_STEPS.indexOf(Number(s.fontSize)) !== -1) settings.fontSize = Number(s.fontSize);
         if (LH_STEPS.indexOf(Number(s.lineHeight)) !== -1) settings.lineHeight = Number(s.lineHeight);
         if (THEME_COLORS[s.theme]) settings.theme = s.theme;
+        if (FONT_BY_ID[s.fontFamily]) settings.fontFamily = s.fontFamily;
         if (s.ttsRate >= 0.5 && s.ttsRate <= 2) settings.ttsRate = Number(s.ttsRate);
         if (typeof s.ttsAutoNext === 'boolean') settings.ttsAutoNext = s.ttsAutoNext;
         if (typeof s.ttsVoice === 'string') settings.ttsVoice = s.ttsVoice;
@@ -2026,7 +2202,7 @@
       if (activeView !== 'reader') return;
       var tag = (e.target && e.target.tagName) || '';
       if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
-      if (!$('verse-sheet').hidden || !$('settings-modal').hidden || !$('trans-modal').hidden) return;
+      if (!$('verse-sheet').hidden || !$('settings-modal').hidden || !$('trans-modal').hidden || !$('font-modal').hidden) return;
       if (e.key === 'ArrowRight') { var n = adjacent(current.b, current.c, 1); if (n) openChapter(n.b, n.c); }
       else if (e.key === 'ArrowLeft') { var p = adjacent(current.b, current.c, -1); if (p) openChapter(p.b, p.c); }
     });
@@ -2167,6 +2343,19 @@
       updateAutoScrollUI();
       toast(settings.autoScrollNext ? '자동 스크롤이 장 끝에서 다음 장으로 넘어갑니다' : '자동 스크롤이 장 끝에서 멈춥니다');
     });
+    // 본문 글꼴 6종 (v1.5.0) — 설정 시트와 읽기 화면 빠른 글꼴 시트
+    ['font-grid-settings', 'font-grid-quick'].forEach(function (gid) {
+      var grid = $(gid);
+      if (!grid) return;
+      grid.addEventListener('click', function (e) {
+        var btn = e.target.closest ? e.target.closest('.font-opt') : null;
+        if (btn && btn.getAttribute('data-font')) setFontFamily(btn.getAttribute('data-font'));
+      });
+    });
+    $('btn-font-quick').addEventListener('click', openFontSheet);
+    $('font-close').addEventListener('click', closeFontSheet);
+    $('font-modal').addEventListener('click', function (e) { if (e.target === $('font-modal')) closeFontSheet(); });
+    window.addEventListener('online', function () { applyFontFamily(); });
     $('st-voice').addEventListener('change', function () { selectVoice(this.value); });
     $('st-voice-preview').addEventListener('click', previewVoice);
     // Google Cloud AI 음성 설정 (v1.2.0)
@@ -2254,6 +2443,8 @@
   }
 
   function boot() {
+    renderFontGrid($('font-grid-settings'));
+    renderFontGrid($('font-grid-quick'));
     applyAppearance();
     document.body.classList.add('reading-view');
     TTS.setRate(settings.ttsRate);
