@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="description" content="개역한글 66권 전체와 통독표, 소리 듣기(장 끝 자동 읽음 체크), 회독·연간 몇 독 추적, 형광펜·북마크·메모, 내 성경 파일 불러오기를 담은 오프라인 성경 읽기 앱">
+  <meta name="description" content="개역한글 66권 전체와 통독표, 소리 듣기(장 끝 자동 읽음 체크), 회독·연간 몇 독 추적, 무료 오픈 글꼴 6종 선택, 형광펜·북마크·메모, 내 성경 파일 불러오기를 담은 오프라인 성경 읽기 앱">
   <meta name="theme-color" id="meta-theme" content="#fbfaf7">
-  <meta name="app-version" content="1.4.0">
+  <meta name="app-version" content="1.5.0">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -89,7 +89,12 @@
               <button class="read-step plus" id="btn-read-plus" type="button" aria-label="한 번 더 읽음 추가 (읽음 +1회)" title="+1회">+1회</button>
             </div>
           </div>
-          <div class="foot-ref" id="foot-ref">개역한글 · 창세기 1장</div>
+          <div class="foot-ref-row">
+            <span class="foot-ref" id="foot-ref">개역한글 · 창세기 1장</span>
+            <button class="foot-font-btn" id="btn-font-quick" type="button" aria-label="본문 글꼴 바꾸기" title="본문 글꼴 바꾸기">
+              <span class="ff-a" aria-hidden="true">가</span><span id="btn-font-quick-label">고운바탕</span><span class="ff-caret" aria-hidden="true">▾</span>
+            </button>
+          </div>
         </div>
       </div>
     </section>
@@ -267,6 +272,12 @@
     </div>
 
     <div class="st-group">
+      <div class="st-label">본문 글꼴 <span class="st-val" id="st-font-val">고운바탕</span></div>
+      <div class="font-grid" id="font-grid-settings" role="radiogroup" aria-label="본문 글꼴 6종"></div>
+      <p class="hint" id="st-font-hint">무료 오픈 라이선스(SIL OFL) 글꼴 6종입니다. 고른 글꼴만 필요할 때 내려받으며, 인터넷이 없거나 불러오는 동안에는 기기 기본 글꼴로 보입니다.</p>
+    </div>
+
+    <div class="st-group">
       <div class="st-label">글자 크기 <span class="st-val" id="st-fs-val">18px</span></div>
       <div class="fs-row">
         <button class="step-btn" id="st-fs-down" aria-label="글자 작게">가−</button>
@@ -414,11 +425,24 @@
     <div class="st-group about">
       <div class="st-label">정보</div>
       <p class="hint">
-        <b>신구약 성경읽기 <span id="app-version">v1.4.0</span></b><br>
+        <b>신구약 성경읽기 <span id="app-version">v1.5.0</span></b><br>
         본문: 성경전서 개역한글판 (대한성서공회, 1961) — 저작재산권 보호기간 만료(Public Domain). 본문은 임의로 변경하지 않았습니다.<br>
         데이터 출처: github.com/crizin/bible-db (holybible.or.kr 수집분)
       </p>
     </div>
+  </div>
+</div>
+
+<!-- ══ 글꼴 빠른 선택 시트 (v1.5.0) ══ -->
+<div class="overlay" id="font-modal" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="font-title">
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <h2 id="font-title">본문 글꼴</h2>
+      <button class="icon-btn" id="font-close" aria-label="닫기"><svg class="ico"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="font-grid" id="font-grid-quick" role="radiogroup" aria-label="본문 글꼴 6종"></div>
+    <p class="hint">무료 오픈 라이선스(SIL OFL) 글꼴 6종입니다. 고른 글꼴만 필요할 때 내려받으며, 인터넷이 없거나 불러오는 동안에는 기기 기본 글꼴로 보입니다.</p>
   </div>
 </div>
 

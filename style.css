@@ -1,5 +1,5 @@
 /* ══════════════════════════════════════════════════════════════════
-   신구약 성경읽기 v1.4.0 — style.css
+   신구약 성경읽기 v1.5.0 — style.css
    라이트 / 세피아 / 다크 테마 · 모바일 세로 화면 우선
    ══════════════════════════════════════════════════════════════════ */
 
@@ -250,7 +250,17 @@ body.tts-active .view { padding-bottom: calc(var(--nav-h) + 84px + env(safe-area
   .read-step { min-width: 36px; padding: 0 7px; font-size: 13px; }
   .read-step.plus { padding: 0 8px; }
 }
-.foot-ref { text-align: center; font-size: 11px; color: var(--muted); margin-top: 14px; }
+.foot-ref-row { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+.foot-ref { text-align: center; font-size: 11px; color: var(--muted); }
+.foot-font-btn {
+  display: inline-flex; align-items: center; gap: 4px; height: 30px; max-width: 170px; padding: 0 10px 0 8px;
+  border-radius: 99px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-2);
+  font-family: inherit; font-size: 11.5px; font-weight: 800; cursor: pointer;
+}
+.foot-font-btn .ff-a { font-family: var(--font-read); font-size: 13px; line-height: 1; color: var(--accent); }
+.foot-font-btn .ff-caret { font-size: 9px; opacity: .7; }
+.foot-font-btn:active { background: var(--accent-soft); }
+#btn-font-quick-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ── 공통 페이지 ──────────────────────────────────────────────────── */
 .page { max-width: 760px; margin: 0 auto; padding: 10px 16px 8px; }
@@ -524,6 +534,28 @@ html[data-theme="dark"] .import-result.err { background: #4a1f1a; color: #ffb4a8
 .custom-item.active .custom-use { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .custom-del { width: 32px; height: 32px; border-radius: 9px; border: none; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; flex: 0 0 auto; }
 .custom-del .ico { width: 17px; height: 17px; }
+
+/* ── 본문 글꼴 6종 (v1.5.0) ─────────────────────────────────────── */
+.font-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.font-opt {
+  position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 2px;
+  text-align: left; border: 1.5px solid var(--border); border-radius: 14px; background: var(--bg);
+  color: var(--text); padding: 10px 12px 10px; min-height: 92px; cursor: pointer; font-family: inherit;
+  transition: border-color .15s, background .15s;
+}
+.font-opt:active { background: var(--surface); }
+.font-opt.active { border-color: var(--accent); background: var(--accent-soft); }
+.font-opt-top { display: flex; align-items: center; gap: 5px; padding-right: 22px; min-height: 20px; }
+.font-opt-name { font-size: 14px; font-weight: 800; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.font-opt-badge { flex: 0 0 auto; font-size: 9.5px; font-weight: 800; color: var(--accent); border: 1px solid var(--accent); border-radius: 99px; padding: 0 5px; line-height: 1.5; }
+.font-opt-desc { font-size: 11px; line-height: 1.45; color: var(--text-2); word-break: keep-all; }
+.font-opt-sample { margin-top: 5px; font-size: 13px; line-height: 1.5; color: var(--text); word-break: keep-all; }
+.font-opt-check {
+  position: absolute; top: 9px; right: 9px; width: 19px; height: 19px; border-radius: 50%;
+  background: var(--accent); color: var(--accent-ink); display: none; place-items: center;
+}
+.font-opt-check .ico { width: 11px; height: 11px; stroke-width: 3.2; }
+.font-opt.active .font-opt-check { display: grid; }
 
 /* ── 번역본 목록 ──────────────────────────────────────────────────── */
 .trans-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }

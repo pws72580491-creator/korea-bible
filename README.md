@@ -1,7 +1,7 @@
-# 📖 신구약 성경읽기 v1.4.0
+# 📖 신구약 성경읽기 v1.5.0
 
 개역한글(1961, Public Domain) 66권 전체를 오프라인에서 읽는 **PWA(설치형 웹앱)**입니다.
-휴대폰 세로 화면에 맞춘 읽기 화면, 365일 통독표, 소리 내어 읽기(기기 내장 음성 + **무료 AI 음성** + **Google Cloud AI 음성**, 배속 0.6x~2.0x, **이어 듣기**, **장 끝 자동 읽음 체크**),
+휴대폰 세로 화면에 맞춘 읽기 화면, **무료 오픈 라이선스 본문 글꼴 6종 선택**, 365일 통독표, 소리 내어 읽기(기기 내장 음성 + **무료 AI 음성** + **Google Cloud AI 음성**, 배속 0.6x~2.0x, **이어 듣기**, **장 끝 자동 읽음 체크**),
 **장별 읽은 횟수 누적 · 올해/누적 몇 독(완독) 추적**, 자동 스크롤, 형광펜·북마크·묵상 메모, 본문 검색, 내 성경 파일 불러오기(기기 로컬 저장), 백업/복원을 담았습니다.
 
 ---
@@ -24,6 +24,7 @@
 |---|---|
 | **목차 & 빠른 이동** | 구약(39권)/신약(27권) 탭, 책을 누르면 장 그리드가 펼쳐짐. 이전 장/다음 장 버튼, 좌우 스와이프, ←/→ 키, 하단 내비게이션 |
 | **읽기 화면** | 글자 크기 9단계(15~30px), 줄간격 5단계, 라이트/세피아/다크 테마, 절 번호 표시, 절 단위 터치 선택 |
+| **본문 글꼴 6종 (v1.5.0)** | 무료 오픈 라이선스(SIL OFL 1.1) 글꼴 중에서 고릅니다: **고운바탕**(기본·따뜻한 바탕체), **Noto Serif KR**(정갈한 명조), **마루부리**(네이버·화면용 명조), **Pretendard**(깔끔한 고딕), **고운돋움**(부드러운 돋움), **시스템 기본**(기기 기본 글꼴). 설정 시트(Aa)의 「본문 글꼴」과 읽기 화면 아래의 「가 글꼴」 칩 양쪽에서 고를 수 있고, 고른 글꼴만 지연 로드(`font-display: swap` · 시스템 폰트 폴백)합니다. 선택은 `kb.settings.v1`의 `fontFamily`에 저장되고 백업/복원에도 포함됩니다 |
 | **내 성경 불러오기** | JSON·TXT 성경 파일을 파싱해 **IndexedDB(이 기기)에만** 저장. 상단 번역본 칩에서 `개역한글 ↔ 내 번역본` 전환. 외부 전송 없음 |
 | **통독 체크 & 365일 통독표** | 장마다 읽음 완료 체크, 구약/신약/전체 진행률, 1~365일차 분량(하루 3~4장) 바로 열기·완료 체크, 오늘 일차 표시 |
 | **읽은 횟수 · 회독/연간 몇 독 (v1.4.0)** | 장마다 읽은 횟수를 누적(`kb.read.v1` → `{ count, years }`, 이전 버전 읽음 기록은 자동 이전)하고 **연도별 횟수**를 함께 기록합니다. 읽기 화면 「읽음 체크」 버튼에 현재 장의 누적 횟수(`읽음 (2회)`)가 표시되고, `+1회` / `−` 작은 버튼으로 수동 회독 추가·1회 취소. 목차 장 버튼은 1회 읽으면 색·점, **2회 이상은 숫자 배지**로 표시. 통독표·목차 상단에 **올해(2026년) 몇 독**(`2026년 1독 완료 · 2독 진행 중 (15 / 1,189장 · 1.3%)`), **누적 몇 독**(`누적 총 1독 · 2독 진행 중 (15 / 1,189장)`), **올해 총 읽은 장 수**를 표시합니다 (1,189장을 모두 k번 이상 읽으면 k독) |
@@ -77,7 +78,7 @@
 index.html          앱 셸 (읽기·목차·통독·검색·보관함·설정 시트)
 style.css           테마(라이트/세피아/다크)와 반응형 스타일
 manifest.json       PWA 매니페스트 (이름 신구약 성경읽기 / 단축명 성경읽기 / standalone)
-sw.js               서비스 워커 — 앱 셸·본문 오프라인 캐시 (korea-bible-v1.4.0)
+sw.js               서비스 워커 — 앱 셸·본문 오프라인 캐시 (korea-bible-v1.5.0)
 vercel.json         Vercel 배포용 캐시 헤더
 data/krv.json       성경전서 개역한글판 66권 1,189장 31,101절 (경량 구조)
 js/books.js         66권 메타데이터 + 책 별칭(약어·영문) 테이블
@@ -85,7 +86,7 @@ js/store.js         localStorage(설정·읽음 횟수/연도별 kb.read.v1·표
 js/parser.js        내 성경 파일 파서 (JSON/JSONL/TXT)
 js/plan.js          365일 통독표 생성 (1,189장 고른 분배) + 몇 독(회독·연간) 표시 문구 헬퍼(yearRoundText·totalRoundText·yearReadsText)
 js/tts.js           Web Speech API TTS + 무료 AI 음성(Edge TTS Worker) + Google Cloud TTS(합성·캐시·prefetch·Audio 재생) + WakeLock
-js/app.js           UI 컨트롤러 전체
+js/app.js           UI 컨트롤러 전체 (v1.5.0: 본문 글꼴 6종 지연 로드·글꼴 선택 시트)
 icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon / favicon
 ```
 
@@ -126,7 +127,7 @@ icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon /
   `assetlinks.json`은 배포 도메인과 서명 키 SHA-256이 정해지면 기존 Deliv APK 빌드 절차와
   같은 방식으로 추가하면 됩니다.
 - 버전을 올릴 때는 `sw.js`의 `VERSION`과 `CACHE_NAME`을 함께 올려야 새 파일이 캐시됩니다.
-  (현재 `v1.4.0` — `manifest.json`의 `version`, 설정 화면 정보의 `v1.4.0`, `js/app.js`의 `APP_VERSION`도 함께 표기)
+  (현재 `v1.5.0` — `manifest.json`의 `version`, 설정 화면 정보의 `v1.5.0`, `js/app.js`의 `APP_VERSION`도 함께 표기)
 
 ---
 
@@ -182,3 +183,21 @@ icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon /
    - **몇 독 계산**: 1,189장 각각의 누적 `count` 중 최솟값이 누적 완독 횟수(`totalCompleteReads`), `years[해당 연도]`의 최솟값이 올해 완독 횟수(`yearCompleteReads`)입니다. 모든 장을 k번 이상 읽으면 k독, 진행 중인 독은 k+1독째이며 `count >= k+1`인 장 수가 진행 장 수입니다.
 5. **백업/복원** — 내보내기 JSON(`version: 2`)의 `read`에 `count`·`years`가 그대로 포함되고, 옛 형식(숫자 timestamp) 백업도 불러올 수 있습니다. 같은 장은 백업 내용으로 덮어쓰며 기존 기록과 합칩니다.
 
+---
+
+## 10. 본문 글꼴 6종 사용법 (v1.5.0)
+
+1. **어디서 바꾸나요** — ① 상단 **Aa** 설정 시트 맨 위의 「본문 글꼴」 카드 6개 ② 읽기 화면 맨 아래 **`가 고운바탕 ▾`** 칩을 누르면 열리는 「본문 글꼴」 시트. 두 곳 모두 같은 선택을 보여 주며 고르면 본문(`.verse`, 장 제목 등)에 즉시 적용됩니다.
+2. **글꼴 6종과 라이선스**
+
+| ID (`fontFamily`) | 이름 | 느낌 | 두께 | 라이선스 | 불러오는 곳 |
+|---|---|---|---|---|---|
+| `gowun-batang` (기본) | 고운바탕 | 따뜻하고 눈이 편한 바탕체 | 400/700 | SIL OFL 1.1 | Google Fonts `css2?family=Gowun+Batang:wght@400;700&display=swap` |
+| `noto-serif` | Noto Serif KR | 정갈한 기본 명조체 | 400/700 | SIL OFL 1.1 | Google Fonts `css2?family=Noto+Serif+KR:wght@400;700&display=swap` |
+| `maruburi` | 마루부리 | 또렷한 화면용 명조 (네이버) | 400/700 | SIL OFL 1.1 | `hangeul.pstatic.net/hangeul_static/webfont/MaruBuri/MaruBuri-{Regular,Bold}.woff2` (`@font-face` 직접 선언) |
+| `pretendard` | Pretendard | 깔끔하고 읽기 쉬운 고딕 | 가변(45~920) | SIL OFL 1.1 | jsDelivr `orioncactus/pretendard@v1.3.9` variable dynamic subset CSS |
+| `gowun-dodum` | 고운돋움 | 부드러운 돋움체 | 400 | SIL OFL 1.1 | Google Fonts `css2?family=Gowun+Dodum&display=swap` |
+| `system` | 시스템 기본 | 기기 기본 글꼴 그대로 | — | 기기 기본 | 외부 로드 없음 |
+
+3. **지연 로드와 오프라인 폴백** — 고른 글꼴의 CSS `<link>`(또는 마루부리 `@font-face` `<style>`) **하나만** 필요할 때 `<head>`에 넣습니다(`#kb-font-<id>`). 모든 웹폰트는 `font-display: swap`이고 폰트 스택 뒤쪽에 시스템 폰트가 있어, 불러오는 동안이나 오프라인에서도 본문이 바로 보입니다. 오프라인(`navigator.onLine === false`)에서는 폰트 요청을 아예 보내지 않고, 다시 온라인이 되면(`online` 이벤트) 저절로 불러옵니다.
+4. **저장·백업** — 고른 값은 `kb.settings.v1`의 `fontFamily`에 저장되어 새로고침·앱 재시작 후에도 유지됩니다. 백업 JSON(`settings.fontFamily`)에 포함되며, `fontFamily`가 없는 옛 백업을 복원하면 지금 고른 글꼴을 그대로 유지합니다.
