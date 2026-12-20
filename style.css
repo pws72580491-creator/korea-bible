@@ -1,5 +1,5 @@
 /* ══════════════════════════════════════════════════════════════════
-   신구약 성경읽기 v1.5.2 — style.css
+   신구약 성경읽기 v1.5.3 — style.css
    라이트 / 세피아 / 다크 테마 · 모바일 세로 화면 우선
    ══════════════════════════════════════════════════════════════════ */
 
@@ -644,6 +644,12 @@ html[data-theme="dark"] .import-result.err { background: #4a1f1a; color: #ffb4a8
 .cache-count { font-size: 12px; font-weight: 700; color: var(--text-2); }
 .cache-row .secondary-btn { height: 34px; padding: 0 10px; font-size: 12px; white-space: nowrap; flex: 0 0 auto; }
 .cache-row .secondary-btn .ico { width: 14px; height: 14px; }
+/* v1.5.3: Google Cloud TTS 이번 달 사용 글자 수 · 안전 상한 표시 */
+.usage-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 8px; margin-top: 6px; }
+.usage-count { flex: 1 1 190px; min-width: 0; font-size: 12px; font-weight: 700; color: var(--text-2); line-height: 1.45; overflow-wrap: anywhere; }
+.usage-count.fallback { color: var(--accent); }
+.usage-row .secondary-btn { height: 32px; padding: 0 10px; font-size: 11.5px; white-space: nowrap; flex: 0 0 auto; }
+.usage-row .secondary-btn .ico { width: 13px; height: 13px; }
 
 /* ── 자동 스크롤 (v1.1.0) ─────────────────────────────────────────── */
 .as-fab {

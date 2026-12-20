@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="description" content="개역한글 66권 전체와 통독표, 소리 듣기(장 끝 자동 읽음 체크), 회독·연간 몇 독 추적, 무료 오픈 글꼴 6종 선택, 자동 스크롤(장 끝·새 장 시작 10초 대기 후 다음 장), 형광펜·북마크·메모, 내 성경 파일 불러오기를 담은 오프라인 성경 읽기 앱">
+  <meta name="description" content="개역한글 66권 전체와 통독표, 소리 듣기(장 끝 자동 읽음 체크 · Google 음성 월 안전 상한 자동 전환), 회독·연간 몇 독 추적, 무료 오픈 글꼴 6종 선택, 자동 스크롤(장 끝·새 장 시작 10초 대기 후 다음 장), 형광펜·북마크·메모, 내 성경 파일 불러오기를 담은 오프라인 성경 읽기 앱">
   <meta name="theme-color" id="meta-theme" content="#fbfaf7">
-  <meta name="app-version" content="1.5.2">
+  <meta name="app-version" content="1.5.3">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -366,7 +366,14 @@
             <svg class="ico"><use href="#i-play"/></svg> 미리 듣기
           </button>
         </div>
-        <p class="hint" id="st-google-hint">미리 듣기로 목소리를 확인한 뒤 본문 듣기를 시작하세요. Google Cloud 무료 할당량(월 100만 자)을 아끼기 위해 합성한 음성은 이 기기에 캐시됩니다.</p>
+        <p class="hint" id="st-google-hint">미리 듣기로 목소리를 확인한 뒤 본문 듣기를 시작하세요. Google Cloud TTS API를 실제로 호출할 때만 글자 수를 세어 이번 달 무료 안전 상한에 도달하거나 연결 오류가 나면 무료 AI 음성으로 자동 전환합니다. 합성한 음성은 이 기기에 캐시됩니다.</p>
+        <div class="usage-row" id="st-google-usage-row">
+          <span class="cache-count usage-count" id="st-google-usage">이번 달 사용: 0자 / 안전 상한 900,000자 (초과 시 무료 AI 음성 자동 전환)</span>
+          <button class="secondary-btn small" id="st-google-usage-reset" type="button">
+            <svg class="ico"><use href="#i-trash"/></svg> 사용량 초기화
+          </button>
+        </div>
+        <p class="hint" id="st-google-usage-hint">음성 계열별 월 안전 상한: Neural2·Chirp·Studio 900,000자 / WaveNet·Standard 3,500,000자. 달이 바뀌면 사용량과 자동 전환 상태가 자동으로 초기화됩니다.</p>
         <div class="cache-row">
           <span class="cache-count" id="st-google-cache-count">캐시된 절 0개</span>
           <button class="secondary-btn small" id="st-google-cache-clear" type="button">
@@ -425,7 +432,7 @@
     <div class="st-group about">
       <div class="st-label">정보</div>
       <p class="hint">
-        <b>신구약 성경읽기 <span id="app-version">v1.5.2</span></b><br>
+        <b>신구약 성경읽기 <span id="app-version">v1.5.3</span></b><br>
         본문: 성경전서 개역한글판 (대한성서공회, 1961) — 저작재산권 보호기간 만료(Public Domain). 본문은 임의로 변경하지 않았습니다.<br>
         데이터 출처: github.com/crizin/bible-db (holybible.or.kr 수집분)
       </p>
