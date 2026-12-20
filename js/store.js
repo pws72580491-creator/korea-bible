@@ -1,5 +1,5 @@
-/* 저장소 계층 — 설정·읽음(장별 횟수·연도별 횟수)·표시·이어 듣기 위치(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
-   신구약 성경읽기 v1.5.2 */
+/* 저장소 계층 — 설정·읽음(장별 횟수·연도별 횟수)·표시·이어 듣기 위치·Google TTS 월간 사용량(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
+   신구약 성경읽기 v1.5.3 */
 (function (root) {
   'use strict';
 
@@ -9,7 +9,8 @@
     marks: 'kb.marks.v1',
     plan: 'kb.plan.v1',
     customMeta: 'kb.custom.meta.v1',
-    ttsResume: 'kb.ttsResume.v1'      // v1.3.1: 소리 듣기 이어 듣기 위치 { book, chapter, verse, ts }
+    ttsResume: 'kb.ttsResume.v1',     // v1.3.1: 소리 듣기 이어 듣기 위치 { book, chapter, verse, ts }
+    googleUsage: 'kb_google_tts_usage' // v1.5.3: Google Cloud TTS 월간 글자 수·자동 전환 상태
   };
 
   var mem = {};
@@ -457,6 +458,58 @@
   }
   function clearTtsResume() { remove(KEYS.ttsResume); }
 
+  // ── Google Cloud TTS 월간 사용량 · 자동 전환 상태 (v1.5.3) ──────────
+  // localStorage kb_google_tts_usage:
+  //   { month: 'YYYY-MM', chars: { neural: 0, wavenet: 0 }, fallback: false, fallbackReason: '' }
+  //  - neural  : Neural2 · Chirp · Studio 계열 — 월 안전 상한 900,000자 (무료 100만 자의 90%)
+  //  - wavenet : WaveNet · Standard 계열      — 월 안전 상한 3,500,000자 (무료 400만 자의 87.5%)
+  //  - 달(YYYY-MM)이 바뀌면 사용량과 자동 전환 상태를 새 달 기준으로 자동 초기화한다.
+  var GOOGLE_TTS_CAPS = { neural: 900000, wavenet: 3500000 };
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  function googleUsageMonth(now) {
+    var d = now ? new Date(now) : new Date();
+    return d.getFullYear() + '-' + two(d.getMonth() + 1);
+  }
+  function normalizeGoogleUsage(raw) {
+    var month = googleUsageMonth();
+    var out = { month: month, chars: { neural: 0, wavenet: 0 }, fallback: false, fallbackReason: '' };
+    if (!raw || typeof raw !== 'object') return out;
+    if (raw.month !== month) return out;   // 달이 바뀌면 새 달 기준으로 초기화
+    var ch = (raw.chars && typeof raw.chars === 'object') ? raw.chars : {};
+    var n1 = Math.floor(Number(ch.neural)), n2 = Math.floor(Number(ch.wavenet));
+    out.chars.neural = (n1 > 0 && isFinite(n1)) ? n1 : 0;
+    out.chars.wavenet = (n2 > 0 && isFinite(n2)) ? n2 : 0;
+    out.fallback = raw.fallback === true;
+    out.fallbackReason = out.fallback ? (raw.fallbackReason === 'error' ? 'error' : 'limit') : '';
+    return out;
+  }
+  function googleUsageLoad() {
+    return normalizeGoogleUsage(load(KEYS.googleUsage, null));
+  }
+  function googleUsageSave(rec) {
+    var norm = normalizeGoogleUsage(rec);
+    save(KEYS.googleUsage, norm);
+    return norm;
+  }
+  function googleUsageAdd(family, n) {
+    var rec = googleUsageLoad();
+    if (family !== 'wavenet') family = 'neural';
+    n = Math.floor(Number(n));
+    if (!(n > 0)) return rec;
+    rec.chars[family] += n;
+    return googleUsageSave(rec);
+  }
+  function googleUsageSetFallback(reason) {
+    var rec = googleUsageLoad();
+    rec.fallback = true;
+    rec.fallbackReason = reason === 'error' ? 'error' : 'limit';
+    return googleUsageSave(rec);
+  }
+  function googleUsageReset() {
+    remove(KEYS.googleUsage);
+    return googleUsageLoad();
+  }
+
   root.BStore = {
     KEYS: KEYS,
     load: load,
@@ -483,6 +536,14 @@
     getTtsResume: getTtsResume,
     setTtsResume: setTtsResume,
     clearTtsResume: clearTtsResume,
+    // Google Cloud TTS 월간 사용량·자동 전환 상태 (localStorage kb_google_tts_usage, v1.5.3)
+    GOOGLE_TTS_CAPS: GOOGLE_TTS_CAPS,
+    googleUsageMonth: googleUsageMonth,
+    googleUsageLoad: googleUsageLoad,
+    googleUsageSave: googleUsageSave,
+    googleUsageAdd: googleUsageAdd,
+    googleUsageSetFallback: googleUsageSetFallback,
+    googleUsageReset: googleUsageReset,
     putBible: putBible,
     getBible: getBible,
     deleteBible: deleteBible,

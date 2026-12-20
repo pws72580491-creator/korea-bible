@@ -2,7 +2,8 @@
    - 음성 엔진: 'device' (기기 내장 · 오프라인) / 'edge' (무료 AI 음성 · 카드·API 키 불필요 · 온라인) / 'google' (Google Cloud AI 음성 · 온라인)
    - AI 음성(edge·google) 모드: 절 단위 합성(MP3) → IndexedDB 캐시(LRU 300절) → Audio 재생, 다음 절 1개 선요청(prefetch)
    - v1.3.1: 절이 시작될 때마다 이어 듣기 위치(BStore.setTtsResume → localStorage kb.ttsResume.v1)를 저장
-   신구약 성경읽기 v1.3.1 */
+   - v1.5.3: Google Cloud TTS 월간 안전 상한 카운터(localStorage kb_google_tts_usage) · 상한 도달/할당량·인증·결제·서버·네트워크 오류 시 무료 AI 음성(bible-tts) 자동 전환
+   신구약 성경읽기 v1.5.3 */
 (function (root) {
   'use strict';
 
@@ -46,6 +47,125 @@
     { name: 'ko-KR-HyunsuMultilingualNeural', label: '현수 · 남성 다국어 낭독' }
   ];
   var edgeVoice = EDGE_DEFAULT_VOICE;
+
+  // ── Google Cloud TTS 월간 안전 상한 · 자동 전환 (v1.5.3) ─────────────
+  // 실제 Google TTS API 를 호출할 때만 보낸 글자 수를 월별(YYYY-MM)로 기록하고,
+  // 무료 한도의 88~90% 안전 상한에 도달하거나 할당량/인증/결제/서버/네트워크 오류가 나면
+  // 재생을 멈추지 않고 무료 AI 음성(bible-tts)으로 즉시 우회해 같은 절부터 이어서 재생한다.
+  var GOOGLE_USAGE_KEY = 'kb_google_tts_usage';
+  var GOOGLE_SAFE_CAPS = { neural: 900000, wavenet: 3500000 };  // Neural2/Chirp/Studio 90% · WaveNet/Standard 87.5%
+  var googleFallback = false;        // 이번 달(또는 이번 세션) Google 우회 상태
+  var googleFallbackReason = '';     // 'limit' | 'error'
+  var fallbackNoticeShown = false;   // 자동 전환 안내를 이미 보여 줬는지 (같은 세션에서 반복 방지)
+  var lastUsageMonth = '';
+  var googleUsageStaleMonth = false; // 저장된 기록의 달이 지난달 이하이면 true (이번 달 새 기준으로 초기화)
+
+  function googleMonthStr(d) {
+    d = d || new Date();
+    var m = d.getMonth() + 1;
+    return d.getFullYear() + '-' + (m < 10 ? '0' + m : String(m));
+  }
+  function blankGoogleUsage() {
+    return { month: googleMonthStr(), chars: { neural: 0, wavenet: 0 }, fallback: false, fallbackReason: '' };
+  }
+  function googleVoiceFamily(name) {
+    var n = String(name || googleVoice || '');
+    if (/wavenet|standard/i.test(n)) return 'wavenet';
+    return 'neural';   // Neural2 · Chirp · Studio (그 밖의 이름은 더 엄격한 쪽으로)
+  }
+  function googleCapFor(family) {
+    return family === 'wavenet' ? GOOGLE_SAFE_CAPS.wavenet : GOOGLE_SAFE_CAPS.neural;
+  }
+  function loadGoogleUsage() {
+    var rec = null;
+    try {
+      if (root.BStore && typeof root.BStore.googleUsageLoad === 'function') rec = root.BStore.googleUsageLoad();
+      else if (root.localStorage) rec = JSON.parse(root.localStorage.getItem(GOOGLE_USAGE_KEY) || 'null');
+    } catch (e) { rec = null; }
+    var month = googleMonthStr();
+    var rawMonth = (rec && typeof rec === 'object' && rec.month) ? String(rec.month) : '';
+    googleUsageStaleMonth = !!(rawMonth && rawMonth !== month);
+    if (!rec || typeof rec !== 'object' || rec.month !== month) return blankGoogleUsage();
+    var out = blankGoogleUsage();
+    var ch = (rec.chars && typeof rec.chars === 'object') ? rec.chars : {};
+    var n1 = Math.floor(Number(ch.neural)), n2 = Math.floor(Number(ch.wavenet));
+    out.chars.neural = (n1 > 0 && isFinite(n1)) ? n1 : 0;
+    out.chars.wavenet = (n2 > 0 && isFinite(n2)) ? n2 : 0;
+    out.fallback = rec.fallback === true;
+    out.fallbackReason = out.fallback ? (rec.fallbackReason === 'error' ? 'error' : 'limit') : '';
+    return out;
+  }
+  function saveGoogleUsage(rec) {
+    try {
+      if (root.BStore && typeof root.BStore.googleUsageSave === 'function') root.BStore.googleUsageSave(rec);
+      else if (root.localStorage) root.localStorage.setItem(GOOGLE_USAGE_KEY, JSON.stringify(rec));
+    } catch (e) {}
+    return rec;
+  }
+  // 저장된 이번 달 상태를 세션 플래그에 반영한다 (달이 바뀌면 자동으로 새 달 기준으로 초기화)
+  function syncGoogleFallback() {
+    var rec = loadGoogleUsage();
+    if (googleUsageStaleMonth) {
+      // 달(YYYY-MM)이 바뀌었거나 지난 달 기록만 남아 있으면 사용량·자동 전환 상태를 새 달 기준으로 초기화한다
+      lastUsageMonth = rec.month;
+      googleFallback = false;
+      googleFallbackReason = '';
+      fallbackNoticeShown = false;
+      return;
+    }
+    if (rec.month !== lastUsageMonth) {
+      lastUsageMonth = rec.month;
+      fallbackNoticeShown = false;
+    }
+    if (rec.fallback) {
+      googleFallback = true;
+      googleFallbackReason = rec.fallbackReason || 'limit';
+    } else {
+      googleFallback = false;
+      googleFallbackReason = '';
+    }
+  }
+  function effectiveEngine() {
+    if (engine === 'google') {
+      syncGoogleFallback();
+      if (googleFallback) return 'edge';
+    }
+    return engine;
+  }
+  function recordGoogleUsage(family, chars) {
+    var rec = loadGoogleUsage();
+    if (family !== 'wavenet') family = 'neural';
+    var n = Math.floor(Number(chars));
+    if (n > 0) rec.chars[family] = (rec.chars[family] || 0) + n;
+    saveGoogleUsage(rec);
+    if (handlers.onUsage) { try { handlers.onUsage(); } catch (e) {} }
+    return rec;
+  }
+  function activateGoogleFallback(reason) {
+    reason = reason === 'error' ? 'error' : 'limit';
+    syncGoogleFallback();
+    var was = googleFallback && googleFallbackReason === reason;
+    googleFallback = true;
+    googleFallbackReason = reason;
+    var rec = loadGoogleUsage();
+    rec.fallback = true; rec.fallbackReason = reason;
+    saveGoogleUsage(rec);
+    prefetch = { key: '', promise: null };
+    if (!was) {
+      fallbackNoticeShown = true;
+      if (handlers.onFallback) { try { handlers.onFallback({ reason: reason, to: 'edge' }); } catch (e) {} }
+    }
+    if (handlers.onUsage) { try { handlers.onUsage(); } catch (e) {} }
+  }
+  function isGoogleLimitError(err) { return !!(err && err.code === 'safe-limit'); }
+  function isGoogleFallbackError(err) {
+    if (!err) return false;
+    if (err.code === 'safe-limit' || err.code === 'network') return true;
+    var st = Number(err.status || 0);
+    if (st === 401 || st === 402 || st === 403 || st === 429) return true;
+    if (st >= 500 && st < 600) return true;
+    return false;
+  }
 
   var PREVIEW_TEXT = '여호와는 나의 목자시니 내게 부족함이 없으리로다';
   var chapterBook = 0;             // 현재 읽는 책 번호 (캐시 키용)
@@ -216,7 +336,7 @@
   }
 
   function cloudKey(item, r) {
-    return engine === 'edge' ? eKey(item, r) : gKey(item, r);
+    return effectiveEngine() === 'edge' ? eKey(item, r) : gKey(item, r);
   }
 
   function b64ToBlob(b64, mime) {
@@ -229,9 +349,25 @@
   }
 
   function requestGoogleAudio(text, voiceName, useRate, key) {
+    var s = String(text == null ? '' : text);
+    var family = googleVoiceFamily(voiceName);
+    var cap = googleCapFor(family);
+    var usage = loadGoogleUsage();
+    var used = usage.chars[family] || 0;
+    if (used >= cap) {
+      // 월 안전 상한 도달 — Google API 를 호출하지 않고 즉시 무료 AI 음성으로 우회하도록 알린다
+      var lim = new Error('monthly safe limit reached');
+      lim.code = 'safe-limit';
+      lim.family = family;
+      lim.used = used;
+      lim.cap = cap;
+      return Promise.reject(lim);
+    }
+    // 실제로 Google Cloud TTS API 를 호출할 때만 보낸 글자 수를 월별로 누적한다 (IndexedDB 캐시 히트는 여기에 오지 않음)
+    recordGoogleUsage(family, s.length);
     var url = GOOGLE_TTS_URL + '?key=' + encodeURIComponent(key);
     var body = {
-      input: { text: String(text) },
+      input: { text: s },
       voice: { languageCode: 'ko-KR', name: voiceName },
       audioConfig: { audioEncoding: 'MP3', speakingRate: clampRate(useRate) }
     };
@@ -309,6 +445,7 @@
   }
 
   function googleErrorCode(err) {
+    if (err && err.code === 'safe-limit') return 'google-safe-limit';
     if (err && err.status) return 'google-http-' + err.status;
     if (err && err.code === 'no-audio') return 'google-no-audio';
     if (err && err.code === 'play') return 'google-play';
@@ -332,7 +469,8 @@
     }
     return p.then(function (rec) {
       if (rec && rec.blob) return { ok: true, blob: rec.blob, cached: true };
-      var isEdge = engine === 'edge';
+      var eff = effectiveEngine();
+      var isEdge = eff === 'edge';
       var voice = isEdge ? edgeVoice : googleVoice;
       var req = isEdge
         ? requestEdgeAudio(item.text, voice, useRate)
@@ -384,7 +522,7 @@
 
   function prefetchVerse(i) {
     if (!isCloud()) return;
-    if (engine === 'google' && !apiKey) return;
+    if (effectiveEngine() === 'google' && !apiKey) return;
     if (i < 0 || i >= items.length) return;
     var item = items[i];
     var key = cloudKey(item, rate);
@@ -410,7 +548,8 @@
   function cloudPlayFrom(i) {
     if (!playing || paused) return;
     if (i >= items.length) { finishCloudEnd(); return; }
-    if (engine === 'google' && !apiKey) { failCloud('google-missing-key'); return; }
+    var eff = effectiveEngine();
+    if (eff === 'google' && !apiKey) { failCloud('google-missing-key'); return; }
     idx = i;
     var myGen = gen;
     var item = items[i];
@@ -426,7 +565,13 @@
     p.then(function (res) {
       if (myGen !== gen || !playing || paused) return;
       if (!res || !res.ok) {
-        failCloud(engine === 'edge' ? edgeErrorCode(res && res.err) : googleErrorCode(res && res.err));
+        if (eff === 'google' && isGoogleFallbackError(res && res.err)) {
+          // 안전 상한 도달 · 할당량/인증/결제/서버/네트워크 오류 → 재생을 멈추지 않고 무료 AI 음성으로 같은 절부터 이어서 재생
+          activateGoogleFallback(isGoogleLimitError(res && res.err) ? 'limit' : 'error');
+          cloudPlayFrom(i);
+          return;
+        }
+        failCloud(eff === 'edge' ? edgeErrorCode(res && res.err) : googleErrorCode(res && res.err));
         return;
       }
       prefetchVerse(i + 1);
@@ -436,7 +581,7 @@
 
   function startAudio(blob, i, myGen, item, useRate) {
     stopAudio();
-    var errPlayCode = engine === 'edge' ? 'edge-play' : 'google-play';
+    var errPlayCode = effectiveEngine() === 'edge' ? 'edge-play' : 'google-play';
     var url;
     try { url = root.URL.createObjectURL(blob); } catch (e) { failCloud(errPlayCode); return; }
     var a = null;
@@ -570,11 +715,17 @@
         emit();
         return false;
       }
+      var eff = effectiveEngine();
       if (engine === 'google' && !apiKey) {
         playing = false; paused = false; idx = -1;
         releaseWake();
         emit();
         return false;
+      }
+      // 이번 달 한도 초과/오류로 이미 우회 상태면 새 듣기 시작 때 한 번만 안내한다
+      if (engine === 'google' && eff === 'edge' && googleFallback && !fallbackNoticeShown) {
+        fallbackNoticeShown = true;
+        if (handlers.onFallback) { try { handlers.onFallback({ reason: googleFallbackReason || 'limit', to: 'edge' }); } catch (e) {} }
       }
       emit();
       cloudPlayFrom(idx);
@@ -766,11 +917,12 @@
     if (/^edge-/.test(code)) return '무료 AI 음성 오류 · 잠시 후 다시 시도해 주세요';
 
     if (code === 'google-missing-key') return 'Google Cloud API 키를 먼저 입력해 주세요 (설정 → 소리 내어 읽기)';
+    if (code === 'google-safe-limit') return 'Google 무료 안전 상한에 도달했습니다 · 무료 AI 음성으로 자동 전환합니다';
     if (code === 'google-http-400') return 'Google TTS 요청 오류(400) · API 키와 목소리·배속 설정을 확인해 주세요';
     if (code === 'google-http-401' || code === 'google-http-403') {
       return 'Google TTS 인증 오류(' + code.slice(-3) + ') · API 키 제한과 Text-to-Speech API 사용 설정을 확인해 주세요';
     }
-    if (code === 'google-http-429') return 'Google TTS 무료 할당량을 초과했습니다(429) · 잠시 후 다시 시도하거나 기기 내장 음성으로 바꿔 주세요';
+    if (code === 'google-http-429') return 'Google TTS 무료 할당량을 초과했습니다(429) · 무료 AI 음성으로 자동 전환합니다';
     if (/^google-http-5/.test(code)) return 'Google TTS 서버 오류(' + code.slice(-3) + ') · 잠시 후 다시 시도해 주세요';
     if (code === 'google-no-audio') return 'Google TTS가 음성을 반환하지 않았습니다 · 다시 시도해 주세요';
     if (code === 'google-network') return 'Google TTS에 연결하지 못했습니다 · 인터넷 연결을 확인해 주세요';
@@ -824,6 +976,41 @@
     },
     getGoogleVoice: function () { return googleVoice; },
     GOOGLE_VOICES: GOOGLE_VOICES.slice(),
+    // Google Cloud TTS 월간 안전 상한 · 자동 전환 (v1.5.3)
+    GOOGLE_USAGE_KEY: GOOGLE_USAGE_KEY,
+    GOOGLE_SAFE_CAPS: GOOGLE_SAFE_CAPS,
+    googleVoiceFamily: googleVoiceFamily,
+    getGoogleUsage: function (voiceName) {
+      var family = googleVoiceFamily(voiceName || googleVoice);
+      var rec = loadGoogleUsage();
+      syncGoogleFallback();
+      return {
+        month: rec.month,
+        family: family,
+        used: rec.chars[family] || 0,
+        chars: { neural: rec.chars.neural, wavenet: rec.chars.wavenet },
+        cap: googleCapFor(family),
+        caps: { neural: GOOGLE_SAFE_CAPS.neural, wavenet: GOOGLE_SAFE_CAPS.wavenet },
+        fallback: rec.fallback === true,
+        fallbackReason: rec.fallbackReason || '',
+        sessionFallback: googleFallback,
+        engine: engine,
+        effectiveEngine: effectiveEngine()
+      };
+    },
+    resetGoogleUsage: function () {
+      googleFallback = false; googleFallbackReason = ''; fallbackNoticeShown = false; lastUsageMonth = '';
+      var rec;
+      try {
+        if (root.BStore && typeof root.BStore.googleUsageReset === 'function') rec = root.BStore.googleUsageReset();
+        else {
+          if (root.localStorage) root.localStorage.removeItem(GOOGLE_USAGE_KEY);
+          rec = blankGoogleUsage();
+        }
+      } catch (e) { rec = blankGoogleUsage(); }
+      if (handlers.onUsage) { try { handlers.onUsage(); } catch (e) {} }
+      return rec;
+    },
     // 무료 AI 음성 설정 (v1.3.0)
     setEdgeVoice: function (n) {
       if (isValidEdgeVoice(n)) edgeVoice = String(n);

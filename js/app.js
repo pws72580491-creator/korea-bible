@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.5.2 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.5.3 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -8,7 +8,7 @@
   var Plan = window.BPlan;
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.5.2';
+  var APP_VERSION = '1.5.3';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -138,6 +138,10 @@
   }
   function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function fmtComma(n) {
+    var v = Math.floor(Number(n) || 0);
+    return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
   function fmtDate(ts) {
     var d = new Date(ts);
     return d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate());
@@ -912,6 +916,15 @@
       },
       onState: function () { updateTtsBar(); },
       onVoices: function () { refreshVoiceSelect(); },
+      onUsage: function () { refreshGoogleUsageUI(); },
+      onFallback: function (info) {
+        // v1.5.3: Google Cloud TTS 안전 상한 도달/오류 → 재생을 멈추지 않고 무료 AI 음성으로 자동 전환
+        var reason = info && info.reason;
+        toast(reason === 'error'
+          ? 'Google 음성 연결 오류로 무료 AI 음성으로 자동 전환합니다'
+          : 'Google 무료 안전 상한에 도달해 무료 AI 음성으로 자동 전환합니다', 5200);
+        refreshGoogleUsageUI();
+      },
       onError: function (err) {
         if (err && /^(google|edge)-/.test(String(err))) {
           // AI 음성 오류(키 누락 · 400/403/429/5xx · 네트워크 등) — 알기 쉬운 안내 후 깔끔히 정지
@@ -1975,8 +1988,33 @@
     var ghint = $('st-google-hint');
     if (ghint) {
       ghint.textContent = (cur ? '선택: ' + cur.label + ' · ' : '') +
-        'Google Cloud TTS API로 절 단위 합성해 재생합니다(인터넷 필요). 미리 듣기로 목소리를 확인한 뒤 본문 듣기를 시작하세요.';
+        'Google Cloud TTS API로 절 단위 합성해 재생합니다(인터넷 필요). 이번 달 무료 안전 상한에 도달하거나 연결 오류가 나면 무료 AI 음성으로 자동 전환합니다.';
     }
+    refreshGoogleUsageUI();
+  }
+
+  // ── Google Cloud TTS 월간 사용량 표시 (v1.5.3) ────────────────────────
+  function googleUsageLine(info) {
+    if (!info) return '';
+    var text = '이번 달 사용: ' + fmtComma(info.used) + '자 / 안전 상한 ' + fmtComma(info.cap) + '자 (초과 시 무료 AI 음성 자동 전환)';
+    if (info.fallback) text += ' · 지금 무료 AI 음성으로 자동 전환 중';
+    return text;
+  }
+  function refreshGoogleUsageUI() {
+    var el = $('st-google-usage');
+    if (!el || !TTS.getGoogleUsage) return;
+    var info = TTS.getGoogleUsage(settings.ttsGoogleVoice);
+    el.textContent = googleUsageLine(info);
+    el.classList.toggle('fallback', !!info.fallback);
+  }
+  function resetGoogleUsageUI() {
+    if (!TTS.resetGoogleUsage) return;
+    var info = TTS.getGoogleUsage(settings.ttsGoogleVoice);
+    var msg = '이 기기에 기록된 이번 달 Google TTS 사용 글자 수(' + fmtComma(info.used) + '자)와 자동 전환 상태를 초기화할까요?\n(실제 Google Cloud 할당량은 그대로이며, 이 기기의 표시만 0자로 되돌립니다.)';
+    if (!window.confirm(msg)) return;
+    TTS.resetGoogleUsage();
+    refreshGoogleUsageUI();
+    toast('이번 달 Google TTS 사용량 표시를 초기화했습니다');
   }
 
   function isValidEdgeVoice(name) {
@@ -2578,6 +2616,7 @@
     $('st-google-voice').addEventListener('change', function () { setGoogleVoice(this.value); });
     $('st-google-preview').addEventListener('click', previewGoogleVoice);
     $('st-google-cache-clear').addEventListener('click', clearGoogleCache);
+    $('st-google-usage-reset').addEventListener('click', resetGoogleUsageUI);
     // 무료 AI 음성 설정 (v1.3.0)
     $('st-edge-voice').addEventListener('change', function () { setEdgeVoice(this.value); });
     $('st-edge-preview').addEventListener('click', previewEdgeVoice);
