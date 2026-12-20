@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.5.0 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.5.1 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -8,7 +8,7 @@
   var Plan = window.BPlan;
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.5.0';
+  var APP_VERSION = '1.5.1';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -17,6 +17,7 @@
   var EDGE_DEFAULT_VOICE = 'ko-KR-SunHiNeural';         // 무료 AI 음성 기본 한국어 목소리 (v1.3.0)
   var AS_SPEEDS = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0];    // 자동 스크롤 속도 단계
   var AS_BASE_PX = 42;                                  // 자동 스크롤 1.0x 기준 초당 픽셀
+  var AS_BOTTOM_WAIT_MS = 10000;                        // v1.5.1: 장 끝에 도달한 뒤 다음 장으로 넘어가기 전 대기(10초)
   var HL_COLORS = ['yellow', 'green', 'blue', 'pink'];
   var VIEW_TITLES = { library: '성경 목차', plan: '365일 통독표', search: '본문 검색', marks: '보관함' };
   var SEARCH_LIMIT = 150;
@@ -106,7 +107,8 @@
 
   var searchState = { q: '', testament: 'ALL', book: 0, results: [], total: 0 };
   var ttsPos = null;              // { b, c } — 지금 읽고 있는 장
-  var autoScroll = { active: false, paused: false, raf: 0, lastTs: 0, pos: 0 };
+  var autoScroll = { active: false, paused: false, raf: 0, lastTs: 0, pos: 0,
+                     waiting: false, waitTimer: 0, waitTick: 0, waitEnd: 0, waitRemain: 0, waitNext: null };
 
   // ══════════════════════════════════════════════════════════════════
   // 유틸
@@ -980,6 +982,12 @@
   }
   function autoScrollMax(box) { return Math.max(0, box.scrollHeight - box.clientHeight); }
 
+  function autoScrollWaitRemainingMs() {
+    if (!autoScroll.waiting) return 0;
+    if (autoScroll.paused) return Math.max(0, autoScroll.waitRemain);
+    return Math.max(0, autoScroll.waitEnd - Date.now());
+  }
+
   function updateAutoScrollUI() {
     var active = autoScroll.active;
     document.body.classList.toggle('autoscroll-active', active);
@@ -989,8 +997,23 @@
     if (fab) fab.hidden = active;
     if (!active) return;
     var paused = autoScroll.paused;
-    $('as-title').textContent = paused ? '자동 스크롤 일시정지됨' : '자동 스크롤 중';
-    $('as-sub').textContent = asSpeedLabel(settings.autoScrollSpeed) + (settings.autoScrollNext ? ' · 다음 장으로 이어서' : ' · 장 끝에서 멈춤');
+    var titleEl = $('as-title'), subEl = $('as-sub');
+    if (autoScroll.waiting) {
+      // v1.5.1: 장 끝에서 다음 장으로 넘어가기 전 10초 대기 — 남은 초를 보여 준다
+      var remSec = Math.max(0, Math.ceil(autoScrollWaitRemainingMs() / 1000));
+      var nxt = autoScroll.waitNext;
+      var nextLabel = nxt ? (bookName(nxt.b) + ' ' + nxt.c + '장') : '다음 장';
+      if (paused) {
+        titleEl.textContent = '자동 스크롤 일시정지됨';
+        subEl.textContent = '장 끝 대기 · ' + remSec + '초 남음';
+      } else {
+        titleEl.textContent = '장 끝 · ' + remSec + '초 뒤 다음 장';
+        subEl.textContent = nextLabel + '으로 · ' + asSpeedLabel(settings.autoScrollSpeed);
+      }
+    } else {
+      titleEl.textContent = paused ? '자동 스크롤 일시정지됨' : '자동 스크롤 중';
+      subEl.textContent = asSpeedLabel(settings.autoScrollSpeed) + (settings.autoScrollNext ? ' · 장 끝 10초 뒤 다음 장으로' : ' · 장 끝에서 멈춤');
+    }
     $('as-speed-val').textContent = asSpeedLabel(settings.autoScrollSpeed);
     var use = $('as-pause').querySelector('use');
     if (use) use.setAttribute('href', paused ? '#i-play' : '#i-pause');
@@ -1002,7 +1025,7 @@
   }
 
   function autoScrollTick(ts) {
-    if (!autoScroll.active || autoScroll.paused) return;
+    if (!autoScroll.active || autoScroll.paused || autoScroll.waiting) return;
     var box = $('reader-scroll');
     if (!box) { stopAutoScroll(); return; }
     if (!autoScroll.lastTs) autoScroll.lastTs = ts;
@@ -1023,20 +1046,100 @@
     autoScroll.raf = requestAnimationFrame(autoScrollTick);
   }
 
+  // 다음에 넘어갈 수 있는 장(본문이 있는 가장 가까운 다음 장)
+  function autoScrollNextChapter() {
+    var next = adjacent(current.b, current.c, 1);
+    var tries = 0;
+    while (next && tries < 5 && !activeHasChapter(next.b, next.c)) { next = adjacent(next.b, next.c, 1); tries++; }
+    return next;
+  }
+
+  function autoScrollClearWait() {
+    if (autoScroll.waitTimer) { clearTimeout(autoScroll.waitTimer); autoScroll.waitTimer = 0; }
+    if (autoScroll.waitTick) { clearInterval(autoScroll.waitTick); autoScroll.waitTick = 0; }
+    autoScroll.waiting = false;
+    autoScroll.waitEnd = 0;
+    autoScroll.waitRemain = 0;
+    autoScroll.waitNext = null;
+  }
+
+  function autoScrollStartWaitTimer(ms) {
+    if (autoScroll.waitTimer) { clearTimeout(autoScroll.waitTimer); autoScroll.waitTimer = 0; }
+    autoScroll.waitTimer = setTimeout(function () {
+      autoScroll.waitTimer = 0;
+      autoScrollAdvanceAfterWait();
+    }, Math.max(0, ms));
+    if (!autoScroll.waitTick) {
+      autoScroll.waitTick = setInterval(function () {
+        if (!autoScroll.active || !autoScroll.waiting) { autoScrollClearWait(); return; }
+        if (!autoScroll.paused) updateAutoScrollUI();
+      }, 250);
+    }
+  }
+
+  // v1.5.1: 장 끝 도달 → 10초 대기(카운트다운) 후 다음 장으로
+  function autoScrollBeginWait(next) {
+    if (!autoScroll.active || autoScroll.paused) return;
+    cancelAnimationFrame(autoScroll.raf);
+    autoScroll.raf = 0;
+    autoScroll.lastTs = 0;
+    autoScrollClearWait();
+    autoScroll.waiting = true;
+    autoScroll.waitNext = next ? { b: next.b, c: next.c } : null;
+    autoScroll.waitRemain = AS_BOTTOM_WAIT_MS;
+    autoScroll.waitEnd = Date.now() + AS_BOTTOM_WAIT_MS;
+    autoScrollStartWaitTimer(AS_BOTTOM_WAIT_MS);
+    updateAutoScrollUI();
+    toast('「' + bookName(current.b) + ' ' + current.c + '장」 끝에 도달했습니다 · ' + Math.round(AS_BOTTOM_WAIT_MS / 1000) + '초 뒤 다음 장으로 넘어갑니다', 2600);
+  }
+
+  // 일시정지: 남은 대기 시간을 기억하고 타이머를 멈춘다
+  function autoScrollHoldWait() {
+    if (!autoScroll.waiting) return;
+    if (autoScroll.waitTimer) { clearTimeout(autoScroll.waitTimer); autoScroll.waitTimer = 0; }
+    if (autoScroll.waitTick) { clearInterval(autoScroll.waitTick); autoScroll.waitTick = 0; }
+    autoScroll.waitRemain = Math.max(0, autoScroll.waitEnd - Date.now());
+    autoScroll.waitEnd = Date.now() + autoScroll.waitRemain;
+  }
+
+  // 일시정지 해제: 남은 시간만큼 다시 대기
+  function autoScrollResumeWait() {
+    if (!autoScroll.waiting || !autoScroll.active) return;
+    var next = autoScrollNextChapter();
+    if (!next) { autoScrollClearWait(); return; }
+    autoScroll.waitNext = { b: next.b, c: next.c };
+    var ms = Math.max(0, autoScroll.waitRemain);
+    autoScroll.waitEnd = Date.now() + ms;
+    autoScrollStartWaitTimer(ms);
+  }
+
+  function autoScrollAdvanceAfterWait() {
+    autoScrollClearWait();
+    if (!autoScroll.active || autoScroll.paused) return;   // 대기 중 정지·일시정지되면 넘어가지 않는다
+    var next = autoScrollNextChapter();
+    if (!next) {
+      var hasNext = !!adjacent(current.b, current.c, 1);
+      stopAutoScroll();
+      toast(hasNext ? '이 장 끝에 도달해 자동 스크롤을 멈췄습니다' : '마지막 장 끝에 도달해 자동 스크롤을 멈췄습니다');
+      return;
+    }
+    openChapter(next.b, next.c, { keepAutoScroll: true });
+    if (!autoScroll.active) return;   // 넘어가는 사이에 정지되었으면 재개하지 않는다
+    autoScroll.pos = 0;
+    autoScroll.lastTs = 0;
+    cancelAnimationFrame(autoScroll.raf);
+    autoScroll.raf = requestAnimationFrame(autoScrollTick);
+    updateAutoScrollUI();
+    toast('「' + bookName(current.b) + ' ' + current.c + '장」으로 넘어가 자동 스크롤을 계속합니다', 2600);
+  }
+
   function autoScrollReachedBottom() {
     if (!autoScroll.active) return;
+    if (autoScroll.waiting) return;
     if (settings.autoScrollNext) {
-      var next = adjacent(current.b, current.c, 1);
-      var tries = 0;
-      while (next && tries < 5 && !activeHasChapter(next.b, next.c)) { next = adjacent(next.b, next.c, 1); tries++; }
+      var next = autoScrollNextChapter();
       if (next) {
-        openChapter(next.b, next.c, { keepAutoScroll: true });
-        autoScroll.pos = 0;
-        autoScroll.lastTs = 0;
-        cancelAnimationFrame(autoScroll.raf);
-        autoScroll.raf = requestAnimationFrame(autoScrollTick);
-        updateAutoScrollUI();
-        toast('「' + bookName(current.b) + ' ' + current.c + '장」으로 넘어가 자동 스크롤을 계속합니다');
+        autoScrollBeginWait(next);
         return;
       }
     }
@@ -1052,6 +1155,7 @@
     if (!box) return;
     autoScroll.active = true;
     autoScroll.paused = false;
+    autoScrollClearWait();
     // 픽셀 단위 자동 스크롤이 브라우저의 부드러운 스크롤 애니메이션과 겹치지 않게 한다
     try { box.style.scrollBehavior = 'auto'; } catch (e) {}
     autoScroll.pos = box.scrollTop;
@@ -1065,14 +1169,28 @@
   function pauseAutoScroll(force) {
     if (!autoScroll.active) return;
     var next = typeof force === 'boolean' ? force : !autoScroll.paused;
+    if (next === autoScroll.paused) { updateAutoScrollUI(); return; }
     autoScroll.paused = next;
     cancelAnimationFrame(autoScroll.raf);
     autoScroll.raf = 0;
-    if (!next) {
+    if (next) {
+      // 일시정지: 장 끝 대기 중이면 남은 시간을 멈춰 둔다
+      if (autoScroll.waiting) autoScrollHoldWait();
+    } else {
       var box = $('reader-scroll');
-      if (box) autoScroll.pos = box.scrollTop;
-      autoScroll.lastTs = 0;
-      autoScroll.raf = requestAnimationFrame(autoScrollTick);
+      if (autoScroll.waiting && box && box.scrollTop >= autoScrollMax(box) - 4) {
+        // 바닥에서 일시정지했던 대기: 남은 시간만큼 이어서 센다
+        autoScroll.pos = box.scrollTop;
+        autoScroll.lastTs = 0;
+        autoScrollResumeWait();
+        if (!autoScroll.waiting) autoScroll.raf = requestAnimationFrame(autoScrollTick);
+      } else {
+        // 위로 스크롤했거나 장 끝이 아니면 대기 없이 그 자리에서 다시 내려간다
+        autoScrollClearWait();
+        autoScroll.pos = box ? box.scrollTop : 0;
+        autoScroll.lastTs = 0;
+        autoScroll.raf = requestAnimationFrame(autoScrollTick);
+      }
     }
     updateAutoScrollUI();
   }
@@ -1080,6 +1198,7 @@
   function stopAutoScroll() {
     autoScroll.active = false;
     autoScroll.paused = false;
+    autoScrollClearWait();
     if (autoScroll.raf) cancelAnimationFrame(autoScroll.raf);
     autoScroll.raf = 0;
     autoScroll.lastTs = 0;
@@ -2179,6 +2298,22 @@
     $('as-stop').addEventListener('click', stopAutoScroll);
     $('as-slower').addEventListener('click', function () { stepAutoScrollSpeed(-1); });
     $('as-faster').addEventListener('click', function () { stepAutoScrollSpeed(1); });
+    // v1.5.1: 장 끝 10초 대기 중에 위로 스크롤하면 대기를 취소하고 그 위치에서 다시 자동 스크롤
+    $('reader-scroll').addEventListener('scroll', function () {
+      if (!autoScroll.active || !autoScroll.waiting) return;
+      var box = $('reader-scroll');
+      if (!box) return;
+      if (box.scrollTop >= autoScrollMax(box) - 4) return;   // 아직 바닥이면 대기 유지
+      autoScrollClearWait();
+      autoScroll.pos = box.scrollTop;
+      autoScroll.lastTs = 0;
+      if (!autoScroll.paused) {
+        cancelAnimationFrame(autoScroll.raf);
+        autoScroll.raf = requestAnimationFrame(autoScrollTick);
+      }
+      updateAutoScrollUI();
+      toast('위로 스크롤해서 다음 장 대기를 취소했습니다 · 이 위치에서 자동 스크롤을 이어갑니다');
+    }, { passive: true });
 
     // 스와이프 (읽기 화면)
     var scrollBox = $('reader-scroll');
@@ -2341,7 +2476,7 @@
       settings.autoScrollNext = !!this.checked;
       saveSettings();
       updateAutoScrollUI();
-      toast(settings.autoScrollNext ? '자동 스크롤이 장 끝에서 다음 장으로 넘어갑니다' : '자동 스크롤이 장 끝에서 멈춥니다');
+      toast(settings.autoScrollNext ? '자동 스크롤이 장 끝에서 10초 뒤 다음 장으로 넘어갑니다' : '자동 스크롤이 장 끝에서 멈춥니다');
     });
     // 본문 글꼴 6종 (v1.5.0) — 설정 시트와 읽기 화면 빠른 글꼴 시트
     ['font-grid-settings', 'font-grid-quick'].forEach(function (gid) {
