@@ -1,4 +1,4 @@
-# 📖 신구약 성경읽기 v1.5.3
+# 📖 신구약 성경읽기 v1.5.4
 
 개역한글(1961, Public Domain) 66권 전체를 오프라인에서 읽는 **PWA(설치형 웹앱)**입니다.
 휴대폰 세로 화면에 맞춘 읽기 화면, **무료 오픈 라이선스 본문 글꼴 6종 선택**, 365일 통독표, 소리 내어 읽기(기기 내장 음성 + **무료 AI 음성** + **Google Cloud AI 음성**, 배속 0.6x~2.0x, **이어 듣기**, **장 끝 자동 읽음 체크**, **Google 월 무료 안전 상한 도달·오류 시 무료 AI 음성 자동 전환**),
@@ -33,6 +33,7 @@
 | **무료 AI 음성 (v1.3.0)** | 설정에서 **무료 AI 음성**을 고르면 **카드 등록·가입·API 키 없이** 바로 목소리(선희 · 여성 차분한 낭독 / 인준 · 남성 차분한 낭독 / 현수 · 남성 다국어 낭독)를 선택하고 **미리 듣기** 후 본문을 들을 수 있습니다. Cloudflare Worker(`https://bible-tts.pws72580491.workers.dev`)가 Edge ReadAloud TTS로 절 단위 MP3를 합성해 돌려주며, 합성 음성은 Google AI 음성과 같은 IndexedDB 캐시(LRU 300절)에 저장되고 다음 절을 미리 요청(prefetch)합니다. 오류(400/429/5xx·네트워크) 시 알기 쉬운 안내 후 정지 |
 | **Google Cloud AI 음성** | 설정에서 Google Cloud API 키(`type=password`, 보기/숨기기 토글, **localStorage에만 저장**)와 한국어 AI 목소리(ko-KR-Neural2-A/B/C, ko-KR-Wavenet-A/B/C/D)를 고르고 **미리 듣기**. 절을 합성한 MP3는 IndexedDB(`korea-bible-db` → `tts_audio`)에 **최근 300절 LRU 캐시**되어 같은 절·목소리·배속은 API를 다시 호출하지 않음(설정에서 「AI 음성 캐시 비우기」). 다음 절 1개를 미리 요청(prefetch)해 공백 최소화 |
 | **Google 음성 안전 상한 · 자동 전환 (v1.5.3)** | Google Cloud TTS API를 실제로 호출할 때만(캐시 히트는 제외) 보낸 글자 수를 월별(`YYYY-MM`)로 localStorage(`kb_google_tts_usage`)에 기록합니다. 음성 계열별 월 안전 상한은 **Neural2 · Chirp · Studio 900,000자**(무료 100만 자의 90%), **WaveNet · Standard 3,500,000자**(무료 400만 자의 87.5%)입니다. ① 이번 달 사용 글자 수가 해당 계열 안전 상한에 이미 도달했거나 ② 요청 중 할당량·인증·결제·서버·네트워크 오류(HTTP 402·403·429·5xx·네트워크 등)가 발생하면 **재생을 멈추지 않고 즉시 무료 AI 음성(`bible-tts`)으로 자동 전환**해 같은 절부터 이어서 재생하고, `Google 무료 안전 상한에 도달해 무료 AI 음성으로 자동 전환합니다` 또는 `Google 음성 연결 오류로 무료 AI 음성으로 자동 전환합니다` 토스트를 띄웁니다. API 키(`st-google-key`)와 기본 엔진 선택은 지우지 않으며, 이달 우회 상태에서만 `bible-tts`를 사용합니다. 달이 바뀌면 사용량과 자동 전환 상태가 자동으로 초기화되고, 설정의 「사용량 초기화」 버튼으로 이 기기의 표시를 0자로 되돌릴 수 있습니다 |
+| **백그라운드 일시정지 상태 동기화 (v1.5.4)** | AI 음성(무료 AI 음성 · Google Cloud AI 음성)으로 듣다가 다른 앱을 열거나 문자 확인 등으로 **백그라운드에 가서 OS가 재생을 멈추면, 앱으로 돌아왔을 때 듣기 바가 `일시정지됨 · 책 장:절`과 ▶ 재생 아이콘으로 표시되고 상·하단 듣기 버튼도 `계속 듣기`(▶)로 바뀝니다.** 알림 바·유선 이어폰에서 다시 재생하면 `듣는 중`·⏸ 아이콘으로 돌아오고, Android에서 `pause` 이벤트가 누락·지연된 경우에도 화면에 돌아오는 순간 실제 재생 상태(`audio.paused`)와 UI를 맞춥니다. 일시정지 상태에서 ▶ 버튼을 누르면 이미 끝난 절은 자동으로 다시 합성해 이어서 재생합니다. 수동 정지·다음 절 전환은 외부 일시정지로 오인하지 않습니다 |
 | **상단 바 듣기 버튼** | 읽기 화면 상단 헤더의 🔊 듣기 버튼으로 스크롤 없이 바로 현재 장 재생/일시정지 |
 | **음성(목소리) 선택** | 기기에 설치된 한국어 음성 목록을 불러와 설정에서 고르고 **미리 듣기**. 고른 voiceURI는 localStorage(`kb.settings.v1`)에 저장 |
 | **자동 스크롤** | 소리 없이 눈으로 읽을 때 읽기 화면 오른쪽 아래 「자동 스크롤」 버튼으로 시작·일시정지·정지, 속도 0.5x~3.0x 조절. 장 끝에서 정지하거나 다음 장으로 이어서 넘어가기(설정), 듣기 중 현재 절 따라가기 ON/OFF(기본 ON). **v1.5.1: 「장 끝에서 다음 장으로」를 켜면 장 끝에 도달해도 바로 넘어가지 않고 10초 동안 멈춰 서서 「장 끝 · 10초 뒤 다음 장」 카운트다운을 보여 준 뒤 다음 장으로 넘어갑니다. v1.5.2: 다음 장으로 넘어간 직후에는 맨 위에서 10초 동안 「10초 뒤 스크롤 시작」 카운트다운을 보여 주고 자동 스크롤을 시작합니다** |
@@ -79,15 +80,15 @@
 index.html          앱 셸 (읽기·목차·통독·검색·보관함·설정 시트)
 style.css           테마(라이트/세피아/다크)와 반응형 스타일
 manifest.json       PWA 매니페스트 (이름 신구약 성경읽기 / 단축명 성경읽기 / standalone)
-sw.js               서비스 워커 — 앱 셸·본문 오프라인 캐시 (korea-bible-v1.5.3)
+sw.js               서비스 워커 — 앱 셸·본문 오프라인 캐시 (korea-bible-v1.5.4)
 vercel.json         Vercel 배포용 캐시 헤더
 data/krv.json       성경전서 개역한글판 66권 1,189장 31,101절 (경량 구조)
 js/books.js         66권 메타데이터 + 책 별칭(약어·영문) 테이블
 js/store.js         localStorage(설정·읽음 횟수/연도별 kb.read.v1·표시·이어 듣기 위치 kb.ttsResume.v1·Google TTS 월간 사용량 kb_google_tts_usage) + IndexedDB(내 성경 파일 · AI 음성 캐시 tts_audio, DB v2). v1.4.0 읽음 API(getChapterReadCount·getChapterYearReadCount·incrementRead·decrementRead·toggleRead·getReadingStats)와 옛 읽음 데이터 자동 이전, v1.5.3 Google 사용량 API(googleUsageLoad·googleUsageAdd·googleUsageSetFallback·googleUsageReset)
 js/parser.js        내 성경 파일 파서 (JSON/JSONL/TXT)
 js/plan.js          365일 통독표 생성 (1,189장 고른 분배) + 몇 독(회독·연간) 표시 문구 헬퍼(yearRoundText·totalRoundText·yearReadsText)
-js/tts.js           Web Speech API TTS + 무료 AI 음성(Edge TTS Worker) + Google Cloud TTS(합성·캐시·prefetch·Audio 재생 · v1.5.3 월간 안전 상한 카운터·안전 상한/오류 시 무료 AI 음성 자동 전환) + WakeLock
-js/app.js           UI 컨트롤러 전체 (v1.5.0: 본문 글꼴 6종 지연 로드·글꼴 선택 시트 / v1.5.1: 자동 스크롤 장 끝 10초 대기 / v1.5.2: 새 장 시작 10초 대기 / v1.5.3: Google 음성 월간 사용 글자 수·안전 상한 표시·자동 전환 안내·사용량 초기화)
+js/tts.js           Web Speech API TTS + 무료 AI 음성(Edge TTS Worker) + Google Cloud TTS(합성·캐시·prefetch·Audio 재생 · v1.5.3 월간 안전 상한 카운터·안전 상한/오류 시 무료 AI 음성 자동 전환 · v1.5.4 백그라운드·외부 일시정지 상태 동기화) + WakeLock
+js/app.js           UI 컨트롤러 전체 (v1.5.0: 본문 글꼴 6종 지연 로드·글꼴 선택 시트 / v1.5.1: 자동 스크롤 장 끝 10초 대기 / v1.5.2: 새 장 시작 10초 대기 / v1.5.3: Google 음성 월간 사용 글자 수·안전 상한 표시·자동 전환 안내·사용량 초기화 / v1.5.4: 버전 표기 1.5.4)
 icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon / favicon
 ```
 
@@ -128,7 +129,7 @@ icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon /
   `assetlinks.json`은 배포 도메인과 서명 키 SHA-256이 정해지면 기존 Deliv APK 빌드 절차와
   같은 방식으로 추가하면 됩니다.
 - 버전을 올릴 때는 `sw.js`의 `VERSION`과 `CACHE_NAME`을 함께 올려야 새 파일이 캐시됩니다.
-  (현재 `v1.5.3` — `manifest.json`의 `version`, 설정 화면 정보의 `v1.5.3`, `js/app.js`의 `APP_VERSION`도 함께 표기)
+  (현재 `v1.5.4` — `manifest.json`의 `version`, 설정 화면 정보의 `v1.5.4`, `js/app.js`의 `APP_VERSION`도 함께 표기)
 
 ---
 
@@ -219,3 +220,12 @@ icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon /
    - 대기 중 **아래로 스크롤**하면(맨 위에서 20px 넘게 내려가면) 시작 대기를 건너뛰고 그 위치에서 자동 스크롤을 시작합니다.
    - **⏸ 일시정지**를 누르면 `시작 대기 · N초 남음`으로 멈추고, 재개하면 남은 시간부터 이어 셉니다.
    - 대기 중 설정에서 위 옵션을 끄면 시작 대기를 풀고 이 장 맨 위에서 바로 자동 스크롤을 시작합니다.
+
+---
+
+## 12. 백그라운드 일시정지 상태 동기화 사용법 (v1.5.4)
+
+1. **백그라운드로 갔다 돌아오면** — AI 음성(무료 AI 음성 · Google Cloud AI 음성)으로 듣는 중 다른 앱을 열거나 문자 확인 등으로 앱이 백그라운드로 가면 OS가 재생을 멈춥니다. 다시 앱으로 돌아오면 `audio.onpause`(또는 화면이 보이게 된 순간의 실제 재생 상태 보정)로 UI가 즉시 `일시정지됨 · 책 장:절` · ▶ 아이콘 · `계속 듣기`로 바뀌고 화면 꺼짐 방지(WakeLock)도 풀립니다.
+2. **▶ 를 누르면** — 듣기 바 버튼(`#tts-pause`)이나 상·하단 듣기 버튼을 누르면 그 절부터 이어서 재생하고 `듣는 중` · ⏸ 아이콘으로 돌아갑니다. 일시정지 사이에 이미 절이 끝났다면 그 절을 다시 합성해 이어서 재생합니다.
+3. **알림 바·이어폰에서 다시 재생하면** — 외부에서 재생이 재개되면 `onplay`/`onplaying`에서 이를 감지해 UI가 `듣는 중` · ⏸ 아이콘으로 돌아오고 WakeLock도 다시 잡습니다.
+4. **오인 방지** — 수동 정지(⏹)·다음 절 전환 시에는 `onpause` 핸들러를 먼저 해제하므로, 정지하거나 절이 넘어갈 때 일시정지 상태로 잘못 표시되지 않습니다.
