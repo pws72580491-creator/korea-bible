@@ -3,7 +3,8 @@
    - AI 음성(edge·google) 모드: 절 단위 합성(MP3) → IndexedDB 캐시(LRU 300절) → Audio 재생, 다음 절 1개 선요청(prefetch)
    - v1.3.1: 절이 시작될 때마다 이어 듣기 위치(BStore.setTtsResume → localStorage kb.ttsResume.v1)를 저장
    - v1.5.3: Google Cloud TTS 월간 안전 상한 카운터(localStorage kb_google_tts_usage) · 상한 도달/할당량·인증·결제·서버·네트워크 오류 시 무료 AI 음성(bible-tts) 자동 전환
-   신구약 성경읽기 v1.5.3 */
+   - v1.5.4: 백그라운드·외부 일시정지 상태 동기화 — audio.onpause/onplay 외부 일시정지·재개 감지, visibilitychange 복귀 시 상태 보정, resume 시 종료된 절 처리
+   신구약 성경읽기 v1.5.4 */
 (function (root) {
   'use strict';
 
@@ -234,7 +235,20 @@
   try {
     if (root.document && root.document.addEventListener) {
       root.document.addEventListener('visibilitychange', function () {
-        if (root.document.visibilityState === 'visible' && playing && !paused && !wakelock) acquireWake();
+        if (root.document.visibilityState !== 'visible') return;
+        // v1.5.4: Android 백그라운드에서 pause 이벤트가 누락·지연되거나 외부에서 재개된 경우 화면 복귀 시 상태를 보정
+        if (isCloud() && playing && audio && audioVerse === idx) {
+          if (!paused && audio.paused && !audio.ended) {
+            paused = true;
+            releaseWake();
+            emit();
+          } else if (paused && !audio.paused && !audio.ended) {
+            paused = false;
+            acquireWake();
+            emit();
+          }
+        }
+        if (playing && !paused && !wakelock) acquireWake();
       });
     }
   } catch (e) {}
@@ -491,6 +505,7 @@
     if (audio) {
       try {
         audio.onended = null; audio.onerror = null; audio.onplaying = null; audio.onplay = null;
+        audio.onpause = null;   // v1.5.4: 수동 정지·절 전환 시 외부 일시정지로 오인하지 않도록 해제
         audio.pause();
       } catch (e) {}
       try {
@@ -603,8 +618,22 @@
 
     var started = false;
     function markStart() {
-      if (started || myGen !== gen) return;
-      if (!playing || paused) return;
+      if (myGen !== gen || audio !== a || !playing) return;
+      if (paused) {
+        // v1.5.4: 알림 바·유선 이어폰 등 외부에서 재생이 다시 시작되면 일시정지 상태를 해제로 동기화
+        if (a.ended) return;
+        paused = false;
+        acquireWake();
+        if (!started) {
+          started = true;
+          errStreak = 0;
+          noteResume(item);
+          if (handlers.onVerse) { try { handlers.onVerse(i, item); } catch (e) {} }
+        }
+        emit();
+        return;
+      }
+      if (started) return;
       started = true;
       errStreak = 0;
       noteResume(item);
@@ -613,6 +642,13 @@
     }
     a.onplaying = markStart;
     a.onplay = markStart;
+    a.onpause = function () {
+      // v1.5.4: OS/백그라운드/알림/오디오 포커스 상실로 외부에서 일시정지된 경우 UI 상태를 맞춘다
+      if (myGen !== gen || audio !== a || !playing || paused || a.ended) return;
+      paused = true;
+      releaseWake();
+      emit();
+    };
     a.onended = function () {
       if (myGen !== gen) return;
       if (audio === a) { audio = null; audioVerse = -1; }
@@ -779,7 +815,7 @@
     acquireWake();
     if (isCloud()) {
       emit();
-      if (audio && audioVerse === idx) {
+      if (audio && audioVerse === idx && !audio.ended) {
         var pr = null;
         try { pr = audio.play(); } catch (e) { cloudPlayFrom(idx); return; }
         if (pr && typeof pr.then === 'function') {
