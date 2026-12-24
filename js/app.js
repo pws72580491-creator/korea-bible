@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.5.4 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.5.5 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -8,7 +8,7 @@
   var Plan = window.BPlan;
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.5.4';
+  var APP_VERSION = '1.5.5';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -271,13 +271,34 @@
   }
   function pct(n, d) { return d ? Math.round(n / d * 1000) / 10 : 0; }
 
+  // v1.5.5: 상단 진행 막대(#global-progress)는 전체 1,189장이 아니라
+  // 지금 읽고 있는 책의 장 진행률(현재 장 / 그 책의 전체 장 수)을 보여 준다.
+  // (예: 누가복음 1장 → 1/24 = 4.2%, 12장 → 50%, 24장 → 100%)
+  function computeBookProgress(b, c) {
+    if (!KRV) return { b: 1, c: 1, total: 0, pc: 0, name: '' };
+    b = clamp(parseInt(b, 10) || 1, 1, KRV.books.length);
+    var total = canonicalCount(b);
+    c = total ? clamp(parseInt(c, 10) || 1, 1, total) : 1;
+    var pc = total ? clamp(pct(c, total), 0, 100) : 0;
+    return { b: b, c: c, total: total, pc: pc, name: bookName(b) };
+  }
+
   function updateGlobalProgress() {
     if (!KRV) return;
-    var p = computeProgress();
-    var pc = pct(p.all, p.total);
-    $('global-progress').style.width = pc + '%';
-    var bar = $('global-progress').parentElement;
-    bar.setAttribute('title', '통독 ' + p.all + ' / ' + p.total + '장 (' + pc + '%)');
+    var bp = computeBookProgress(current.b, current.c);
+    var fill = $('global-progress');
+    if (!fill) return;
+    fill.style.width = bp.pc + '%';
+    var line = fill.parentElement;
+    var label = bp.name + ' ' + bp.c + ' / ' + bp.total + '장 (' + bp.pc + '%)';
+    line.setAttribute('title', label);
+    line.setAttribute('aria-valuenow', String(bp.pc));
+    line.setAttribute('aria-valuetext', label);
+    line.setAttribute('aria-label', bp.name + ' 장 진행률');
+    fill.setAttribute('data-book', String(bp.b));
+    fill.setAttribute('data-chapter', String(bp.c));
+    fill.setAttribute('data-total', String(bp.total));
+    fill.setAttribute('data-percent', String(bp.pc));
   }
 
   function progressCardHTML(title) {
