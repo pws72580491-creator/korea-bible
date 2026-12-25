@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.5.8 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.5.9 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -8,7 +8,7 @@
   var Plan = window.BPlan;
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.5.8';
+  var APP_VERSION = '1.5.9';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -321,6 +321,8 @@
         '<div class="rs-bar"><span style="width:' + rsPct + '%"></span></div>' +
         '<div class="rs-line rs-total-text" data-testid="rs-total">' + esc(Plan.totalRoundText(rs)) + '</div>' +
         '<div class="rs-line rs-year-total-text" data-testid="rs-year-total">' + esc(Plan.yearReadsText(rs)) + '</div>' +
+        '<div class="rs-line rs-week-total-text" data-testid="rs-week-total">' + esc(Plan.weekReadsText(rs)) +
+          ' <span class="rs-week-range" title="월요일~일요일 기준 · ' + esc(rs.weekStart || '') + ' ~ ' + esc(rs.weekEnd || '') + '">(월~일)</span></div>' +
       '</div>' +
       row('ot', '구약', p.ot, p.otTotal) +
       row('nt', '신약', p.nt, p.ntTotal) +
@@ -2343,7 +2345,7 @@
         autoScrollSpeed: settings.autoScrollSpeed
       },
       plan: { start: settings.planStart },
-      read: Store.cloneReadMap(),   // v1.4.0: { count, years, last } — 읽은 횟수·연도별 기록 포함
+      read: Store.cloneReadMap(),   // v1.4.0: { count, years, last } · v1.5.9: days(날짜별 읽은 횟수) 포함 — 읽은 횟수·연도별·날짜별 기록 포함
       marks: marksMap
     };
     var blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
@@ -2399,7 +2401,17 @@
         });
         var cnt = 0;
         Object.keys(years).forEach(function (y) { if (years[y] > 0) cnt += years[y]; else delete years[y]; });
-        mergedRead[k] = { count: cnt, years: years, last: Math.max(cur.last || 0, ent.last || 0) };
+        // v1.5.9: 날짜별 기록(days)도 날짜별 최댓값으로 합칩니다 — 백업에 없던 날짜는 유지, 옛 백업(days 없음)도 오류 없이 병합
+        var days = {};
+        Object.keys(cur.days || {}).forEach(function (d) {
+          var n = Math.floor(Number(cur.days[d]));
+          if (n > 0 && /^\d{4}-\d{2}-\d{2}$/.test(d)) days[d] = n;
+        });
+        Object.keys(ent.days || {}).forEach(function (d) {
+          var n = Math.floor(Number(ent.days[d]));
+          if (n > (days[d] || 0) && /^\d{4}-\d{2}-\d{2}$/.test(d)) days[d] = n;
+        });
+        mergedRead[k] = { count: cnt, years: years, last: Math.max(cur.last || 0, ent.last || 0), days: days };
       });
       Store.setReadMap(mergedRead);
       Object.keys(inMarks).forEach(function (k) {

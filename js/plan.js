@@ -91,6 +91,10 @@
   function yearReadsText(st) {
     return '올해 총 ' + fmtNum(st.yearTotalChapterReads) + '장 읽음';
   }
+  // v1.5.9: 이번 주(월요일~일요일, 로컬 기준) 읽은 장수 — 예: "이번 주 14장 읽음" (0이면 "이번 주 0장 읽음")
+  function weekReadsText(st) {
+    return '이번 주 ' + fmtNum(st && st.weekTotalChapterReads) + '장 읽음';
+  }
   // 진도 막대 너비(%) — 올해 진행 중인 독의 장 수 기준
   function yearRoundPct(st) {
     var total = st.totalChapters || 0;
@@ -108,6 +112,7 @@
     yearRoundText: yearRoundText,
     totalRoundText: totalRoundText,
     yearReadsText: yearReadsText,
+    weekReadsText: weekReadsText,
     yearRoundPct: yearRoundPct
   };
 })(typeof window !== 'undefined' ? window : globalThis);

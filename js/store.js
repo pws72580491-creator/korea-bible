@@ -1,5 +1,5 @@
-/* 저장소 계층 — 설정·읽음(장별 횟수·연도별 횟수)·표시·이어 듣기 위치·Google TTS 월간 사용량(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
-   신구약 성경읽기 v1.5.8 */
+/* 저장소 계층 — 설정·읽음(장별 횟수·연도별 횟수·날짜별 횟수)·표시·이어 듣기 위치·Google TTS 월간 사용량(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
+   신구약 성경읽기 v1.5.9 */
 (function (root) {
   'use strict';
 
@@ -40,9 +40,11 @@
   }
 
   // ── 읽음 기록 · 회독/연간 몇 독 (v1.4.0) ──────────────────────────
-  // kb.read.v1: { "1:1": { count: 2, years: { "2026": 2, "2025": 1 }, last: 1797592764696 }, … }
+  // kb.read.v1: { "1:1": { count: 2, years: { "2026": 2, "2025": 1 }, last: 1797592764696, days: { "2026-12-25": 2 } }, … }
   //  - count: 이 장을 누적으로 읽은 횟수(정수 >= 1, 항목이 없으면 0)
   //  - years: 연도별 읽은 횟수 { "2026": n, … }  (합 = count)
+  //  - days (v1.5.9): 날짜별(로컬 YYYY-MM-DD) 읽은 횟수 { "2026-12-25": n, … } — 주간(월~일) 읽은 장수 계산용
+  //    · days 가 없던 v1.5.8 이하 기록은 last(마지막으로 읽은 시각)의 날짜에 최소 1장으로 자동 이전한다
   //  - v1.3.1 이하 호환: 값이 숫자(timestamp) 또는 true/불리언이면 count=1 · 그 해 1회로 자동 이전한다.
   var CANON_CHAPTERS = [
     50, 40, 27, 36, 34, 24, 21, 4, 31, 24, 22, 25, 29, 36, 10, 13, 10, 42, 150, 31,
@@ -91,11 +93,62 @@
     }
     return { years: out, sum: sum };
   }
-  // 옛 형식(숫자·불리언)과 새 형식({count, years, last})을 모두 { count, years, last } 로 정규화.
+  // v1.5.9: 날짜별 읽은 횟수(로컬 YYYY-MM-DD) · 주간(월요일~일요일) 범위 헬퍼
+  function tsToMs(ts) {
+    var n = Number(ts);
+    if (!(n > 0) || !isFinite(n)) return 0;
+    if (n > 1e9 && n < 1e10) n = n * 1000;        // 초 단위 timestamp 도 허용
+    return n;
+  }
+  function localDateKey(when) {
+    var d;
+    if (when instanceof Date) {
+      d = new Date(when.getTime());
+    } else if (when == null) {
+      d = new Date();
+    } else {
+      var ms = tsToMs(when);
+      if (!(ms > 0)) return '';
+      d = new Date(ms);
+    }
+    if (isNaN(d.getTime())) return '';
+    return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate());
+  }
+  var RE_DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
+  // 이번 주 범위 — 월요일 00:00 ~ 일요일 23:59 (기기 로컬 시간). keys: [월, 화, 수, 목, 금, 토, 일]
+  function weekInfo(now) {
+    var d;
+    if (now instanceof Date) d = new Date(now.getTime());
+    else if (now == null) d = new Date();
+    else d = new Date(tsToMs(now) || Date.now());
+    if (isNaN(d.getTime())) d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));     // 일요일(0)은 6일 전, 월요일(1)은 0일 전
+    var keys = [];
+    for (var i = 0; i < 7; i++) keys.push(localDateKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() + i)));
+    return { startKey: keys[0], endKey: keys[6], keys: keys };
+  }
+  function normalizeDays(obj) {
+    var out = {};
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+      Object.keys(obj).forEach(function (k) {
+        if (!RE_DATE_KEY.test(k)) return;
+        var n = normalizeCount(obj[k]);
+        if (n > 0) out[k] = (out[k] || 0) + n;
+      });
+    }
+    return out;
+  }
+
+  // 옛 형식(숫자·불리언)과 새 형식({count, years, last, days})을 모두 { count, years, last, days } 로 정규화.
   // 읽음이 0이면 null.
   function normalizeReadEntry(value, year) {
     var curY = year != null && isFinite(parseInt(year, 10)) ? parseInt(year, 10) : currentYear();
-    var count = 0, years = {}, last = 0, ny;
+    var count = 0, years = {}, last = 0, ny, days = {}, hasDaysField = false;
+    if (value && typeof value === 'object' && value.days && typeof value.days === 'object' && !Array.isArray(value.days)) {
+      hasDaysField = true;
+      days = normalizeDays(value.days);
+    }
     if (value === true) {
       count = 1; years[String(curY)] = 1; last = Date.now();
     } else if (typeof value === 'number') {
@@ -118,7 +171,13 @@
       }
     }
     if (count <= 0) return null;
-    return { count: count, years: years, last: last };
+    if (!hasDaysField && last > 0) {
+      // v1.5.9: days 가 없던 v1.5.8 이하 기록 — last(마지막으로 읽은 시각)의 날짜에 최소 1장으로 이전해
+      //          업그레이드 직후 이번 주 숫자가 0으로 비지 않게 한다. (days 필드가 이미 있으면 다시 채우지 않는다)
+      var lk = localDateKey(last);
+      if (lk) days[lk] = Math.max(days[lk] || 0, 1);
+    }
+    return { count: count, years: years, last: last, days: days };
   }
 
   var readMap = null;
@@ -134,6 +193,7 @@
         var ent = normalizeReadEntry(v);
         if (!ent) { dirty = true; return; }
         if (!(v && typeof v === 'object' && typeof v.count === 'number' && v.years && typeof v.years === 'object')) dirty = true;
+        if (!(v && typeof v === 'object' && v.days && typeof v.days === 'object' && !Array.isArray(v.days))) dirty = true;   // v1.5.9: days 없는 옛 기록 저장
         if (key !== k) dirty = true;
         out[key] = ent;
       });
@@ -174,20 +234,25 @@
     var y = String(year != null ? parseInt(year, 10) : currentYear());
     return e.years[y] || 0;
   }
-  function incrementRead(b, c, year) {
+  function incrementRead(b, c, year, now) {
     var key = cleanReadKey(b + ':' + c);
     if (!key) return 0;
     var m = loadReadMap();
-    var y = String(year != null && isFinite(parseInt(year, 10)) ? parseInt(year, 10) : currentYear());
-    var e = m[key] || { count: 0, years: {}, last: 0 };
+    var base = (now instanceof Date) ? new Date(now.getTime()) : new Date(now != null ? (tsToMs(now) || Date.now()) : Date.now());
+    if (isNaN(base.getTime())) base = new Date();
+    var y = String(year != null && isFinite(parseInt(year, 10)) ? parseInt(year, 10) : base.getFullYear());
+    var e = m[key] || { count: 0, years: {}, last: 0, days: {} };
     e.count += 1;
     e.years[y] = (e.years[y] || 0) + 1;
-    e.last = Date.now();
+    e.last = base.getTime();
+    if (!e.days || typeof e.days !== 'object') e.days = {};
+    var dk = localDateKey(base);
+    if (dk) e.days[dk] = (e.days[dk] || 0) + 1;   // v1.5.9: 오늘(로컬 YYYY-MM-DD) 읽은 횟수 +1
     m[key] = e;
     saveReadMap();
     return e.count;
   }
-  function decrementRead(b, c, year) {
+  function decrementRead(b, c, year, now) {
     var key = cleanReadKey(b + ':' + c);
     if (!key) return 0;
     var m = loadReadMap();
@@ -202,6 +267,19 @@
     e.count -= 1;
     if (y && e.years[y] > 0) e.years[y] -= 1;
     if (y && !(e.years[y] > 0)) delete e.years[y];
+    // v1.5.9: 날짜별 기록도 1회 차감 — 오늘에 기록이 있으면 오늘, 없으면 가장 최근 기록된 날짜에서 (0이면 키 삭제)
+    if (e.days && typeof e.days === 'object') {
+      var todayKey = localDateKey(now != null ? now : Date.now());
+      var pick = (todayKey && e.days[todayKey] > 0) ? todayKey : null;
+      if (!pick) {
+        var dks = Object.keys(e.days).filter(function (k) { return e.days[k] > 0; }).sort();
+        if (dks.length) pick = dks[dks.length - 1];
+      }
+      if (pick) {
+        e.days[pick] -= 1;
+        if (!(e.days[pick] > 0)) delete e.days[pick];
+      }
+    }
     if (e.count <= 0) {
       delete m[key];
       saveReadMap();
@@ -228,10 +306,10 @@
     saveReadMap();
     return e.count;
   }
-  function toggleRead(b, c, year) {
+  function toggleRead(b, c, year, now) {
     var cur = getChapterReadCount(b, c);
-    if (cur === 0) return incrementRead(b, c, year);
-    return decrementRead(b, c, year);
+    if (cur === 0) return incrementRead(b, c, year, now);
+    return decrementRead(b, c, year, now);
   }
   function clearRead(b, c) {
     var key = cleanReadKey(b + ':' + c);
@@ -253,8 +331,11 @@
     return ent;
   }
   // 연도별·누적 완독(몇 독) 통계. 1,189장 모두를 k번 이상 읽으면 k독.
-  function getReadingStats(year) {
-    var y = (year != null && isFinite(parseInt(year, 10))) ? parseInt(year, 10) : currentYear();
+  // v1.5.9: 이번 주(월요일 00:00 ~ 일요일 23:59, 로컬) 읽은 장수(weekTotalChapterReads)도 함께 계산한다.
+  function getReadingStats(year, now) {
+    var base = (now instanceof Date) ? now : new Date(now != null ? (tsToMs(now) || Date.now()) : Date.now());
+    if (isNaN(base.getTime())) base = new Date();
+    var y = (year != null && isFinite(parseInt(year, 10))) ? parseInt(year, 10) : base.getFullYear();
     var ys = String(y);
     var m = loadReadMap();
     var totalCompleteReads = Infinity, yearCompleteReads = Infinity;
@@ -286,6 +367,28 @@
         if ((ent.years[ys] || 0) >= yearCurrentRound) yearCurrentRoundDone++;
       }
     }
+    // v1.5.9: 주간(월~일) 읽은 장수 — 장별 days 의 이번 주 합계 (같은 장을 여러 번 읽으면 그만큼 합산)
+    var wk = weekInfo(base);
+    var weekDays = [0, 0, 0, 0, 0, 0, 0], weekTotalChapterReads = 0;
+    var rkeys = Object.keys(m);
+    for (var ri = 0; ri < rkeys.length; ri++) {
+      var rent = m[rkeys[ri]];
+      if (!rent) continue;
+      if (rent.days && typeof rent.days === 'object') {
+        var dmap = rent.days;
+        for (var dk in dmap) {
+          if (!Object.prototype.hasOwnProperty.call(dmap, dk)) continue;
+          var idx = wk.keys.indexOf(dk);
+          if (idx < 0) continue;
+          var dn = normalizeCount(dmap[dk]);
+          if (dn > 0) { weekDays[idx] += dn; weekTotalChapterReads += dn; }
+        }
+      } else if (rent.last > 0) {
+        // 방어: days 필드가 아예 없는 옛 엔트리 — last 가 이번 주 안이면 최소 1장
+        var idx2 = wk.keys.indexOf(localDateKey(rent.last));
+        if (idx2 >= 0) { weekDays[idx2] += 1; weekTotalChapterReads += 1; }
+      }
+    }
     return {
       year: y,
       totalChapters: TOTAL_CHAPTERS,
@@ -298,7 +401,11 @@
       yearTotalChapterReads: yearTotalChapterReads,
       totalChapterReads: totalChapterReads,
       readChapters: readChapters,
-      yearReadChapters: yearReadChapters
+      yearReadChapters: yearReadChapters,
+      weekTotalChapterReads: weekTotalChapterReads,
+      weekStart: wk.startKey,
+      weekEnd: wk.endKey,
+      weekDays: weekDays
     };
   }
 
@@ -519,6 +626,8 @@
     CANON_CHAPTERS: CANON_CHAPTERS,
     TOTAL_CHAPTERS: TOTAL_CHAPTERS,
     normalizeReadEntry: normalizeReadEntry,
+    localDateKey: localDateKey,
+    weekInfo: weekInfo,
     getReadMap: getReadMap,
     cloneReadMap: cloneReadMap,
     setReadMap: setReadMap,
