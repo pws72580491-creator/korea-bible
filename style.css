@@ -282,6 +282,8 @@ body.tts-active .view { padding-bottom: calc(var(--nav-h) + 84px + env(safe-area
 .rs-bar span { display: block; height: 100%; border-radius: 99px; background: var(--accent); transition: width .35s ease; }
 .rs-total-text { font-weight: 700; color: var(--text-2); }
 .rs-year-total-text { font-size: 12px; font-weight: 600; color: var(--muted); margin-top: 2px; }
+.rs-week-total-text { font-size: 12px; font-weight: 600; color: var(--muted); margin-top: 1px; }
+.rs-week-total-text .rs-week-range { font-weight: 500; opacity: .8; white-space: nowrap; }
 .pg-row { display: flex; align-items: center; gap: 10px; margin: 9px 0; font-size: 13px; }
 .pg-name { width: 40px; font-weight: 800; color: var(--text-2); flex: 0 0 auto; }
 .pg-bar { flex: 1; height: 8px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
