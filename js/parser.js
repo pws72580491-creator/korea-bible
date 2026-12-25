@@ -272,9 +272,12 @@
     return String(s).replace(/^[\s#=\-*\[\]<>■□●○·•「」『』]+/, '').replace(/[\s#=\-*\[\]<>■□●○·•「」『』]+$/, '').trim();
   }
 
+  // v1.5.8: TXT 에서는 글자 없는 숫자를 책 번호로 보지 않는다 ("12:5", "12장" 이 창세기로 읽히던 문제)
+  function hasLetter(s) { return /[가-힣A-Za-z]/.test(String(s)); }
+
   function headingBookId(line) {
     var c = cleanHeading(line);
-    if (!c) return 0;
+    if (!c || !hasLetter(c)) return 0;
     var id = resolveBookLoose(c);
     if (id) return id;
     // "제1장 창세기"? 등은 다루지 않음. 책 이름 뒤에 부제가 있으면 앞 토큰
@@ -302,7 +305,7 @@
       // 1) 책이름 장:절 본문  (창세기 1:1 …, 창 1:1 …, 1 사무엘상 1:1 …, Genesis 1:1 …)
       m = line.match(RE_BOOK_HEAD);
       if (m) {
-        var id = resolveBookLoose(m[1]);
+        var id = hasLetter(m[1]) ? resolveBookLoose(m[1]) : 0;
         if (id) {
           if (builder.add(id, m[2], m[3], m[4])) { curBook = id; curCh = parseInt(m[2], 10); continue; }
         }
@@ -310,7 +313,7 @@
       // 2) 책이름 장장 절절 본문 (창세기 1장 1절 태초에 …)
       m = line.match(RE_BOOK_CH_SENT);
       if (m) {
-        var id2 = resolveBookLoose(m[1]) || headingBookId(m[1]);
+        var id2 = hasLetter(m[1]) ? (resolveBookLoose(m[1]) || headingBookId(m[1])) : 0;
         if (id2) {
           if (builder.add(id2, m[2], m[3], m[4])) { curBook = id2; curCh = parseInt(m[2], 10); continue; }
         }
@@ -318,7 +321,7 @@
       // 3) 책 + 장 표제 (창세기 1장 / 시편 23편)
       m = line.match(RE_BOOK_CHAPTER_ONLY);
       if (m) {
-        var id3 = resolveBookLoose(m[1]) || headingBookId(m[1]);
+        var id3 = hasLetter(m[1]) ? (resolveBookLoose(m[1]) || headingBookId(m[1])) : 0;
         if (id3) { curBook = id3; curCh = parseInt(m[2], 10); continue; }
       }
       // 4) 장:절 본문 (현재 책 문맥 필요) — 1:1 태초에 …

@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.5.7 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.5.8 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -8,7 +8,7 @@
   var Plan = window.BPlan;
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.5.7';
+  var APP_VERSION = '1.5.8';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -1912,6 +1912,11 @@
       del.appendChild(svgIcon('trash'));
       del.addEventListener('click', function () {
         if (!window.confirm('「' + m.name + '」 파일을 이 기기에서 삭제할까요?')) return;
+        // v1.5.8: 사용 중인 번역본을 지우면 그 본문을 읽던 듣기도 멈춘다
+        if (settings.activeCustomId === m.id && !isKrv()) {
+          stopTts();
+          if (TTS.clearPrefetch) TTS.clearPrefetch();
+        }
         Store.deleteBible(m.id).catch(function () {});
         delete customCache[m.id];
         customMeta = customMeta.filter(function (x) { return x.id !== m.id; });
@@ -2439,12 +2444,15 @@
       saveSettings(); saveMarks();
       TTS.setRate(settings.ttsRate);
       TTS.setVoice(settings.ttsVoice);
+      if (TTS.getEngine() !== settings.ttsEngine) stopTts();   // v1.5.8
       TTS.setEngine(settings.ttsEngine);
       TTS.setApiKey(settings.ttsApiKey);
       TTS.setGoogleVoice(settings.ttsGoogleVoice);
       TTS.setEdgeVoice(settings.ttsEdgeVoice);
       applyAppearance();
       syncSettingsUI();
+      // v1.5.8: 다른 화면에서 복원해도 읽기 화면의 형광펜·메모가 갱신되게 한다
+      if (activeView !== 'reader') readerDirty = true;
       if (activeView === 'reader') renderReader({ keepScroll: true });
       else if (activeView === 'library') renderLibrary();
       else if (activeView === 'plan') renderPlan();

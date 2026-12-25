@@ -12,7 +12,9 @@
    - v1.5.7: (1) AI 음성 캐시 키(gKey·eKey) 끝에 절 본문 텍스트 해시(textHash, djb2) 추가 — 같은 번역본 id 라도 본문이 바뀌면 옛 캐시 음성을 재사용하지 않음
              (2) 재생 배속을 audio.playbackRate 와 함께 audio.defaultPlaybackRate 에도 설정 — 모바일 브라우저가 재생 시작·로드 때 배속을 1.0 으로 되돌리는 문제 방지
              (3) setApiKey() 로 Google API 키가 바뀌면 인증·결제·할당량 오류('error') 우회와 세션 우회를 자동 해제해 새 키로 다시 시도 — 이번 달 글자 수(chars)와 월 안전 상한('limit') 우회는 유지
-   신구약 성경읽기 v1.5.7 */
+   - v1.5.8: (1) 받는 중인 선요청(prefetch)을 일시정지 중에도 보관 — 일시정지 후 바로 재개해도 같은 절을 두 번 요청하지 않음(Google TTS 글자 수 이중 차감 방지), 일시정지 중 실패한 요청은 비움
+             (2) resume() 에서 미리 듣기(preview) 오디오를 먼저 멈추고(겹침 방지), 일시정지 전 요청의 콜백은 gen++ 로 무시해 같은 절이 두 번 시작되지 않음
+   신구약 성경읽기 v1.5.8 */
 (function (root) {
   'use strict';
 
@@ -633,12 +635,18 @@
     var p;
     if (prefetch.key === key && prefetch.promise) {
       p = prefetch.promise;
-      prefetch = { key: '', promise: null };
     } else {
       p = loadAudioSafe(item, key);
     }
+    // v1.5.8: 받는 중인 요청을 보관 — 일시정지 후 바로 재개해도 같은 절을 두 번 요청하지 않는다
+    prefetch = { key: key, promise: p };
     p.then(function (res) {
-      if (myGen !== gen || !playing || paused) return;
+      if (myGen !== gen || !playing) return;
+      if (paused) {
+        if ((!res || !res.ok) && prefetch.promise === p) prefetch = { key: '', promise: null };
+        return;
+      }
+      if (prefetch.promise === p) prefetch = { key: '', promise: null };
       if (!res || !res.ok) {
         if (eff === 'google' && isGoogleFallbackError(res && res.err)) {
           // 재생을 멈추지 않고 무료 AI 음성으로 같은 절부터 이어서 재생
@@ -887,6 +895,7 @@
   function resume() {
     if (!playing || !paused) return;
     paused = false;
+    stopPreviewAudio();   // v1.5.8: 미리 듣기와 본문이 겹쳐 들리지 않게
     acquireWake();
     if (isCloud()) {
       emit();
@@ -898,6 +907,7 @@
         }
         return;
       }
+      gen++;   // v1.5.8: 일시정지 전 요청의 콜백은 무시 (같은 절이 두 번 시작되는 문제)
       cloudPlayFrom(idx);
       return;
     }
