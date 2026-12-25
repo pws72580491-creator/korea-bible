@@ -9,7 +9,10 @@
              (3) Google TTS 자동 전환 구분 — 월 안전 상한('limit')과 인증·결제·할당량 오류(401·402·403·429, 'error')만 이번 달 지속(localStorage 저장),
                  네트워크·5xx 같은 일시적 오류는 이번 듣기에서만 무료 AI 음성으로 우회(저장 안 함)하고 다음 듣기 때 Google 재시도. retryGoogle() 로 지속 우회만 해제(글자 수 유지)
              (4) 이번 듣기에서 실제 재생을 시작한 절 수(played/total)를 onEnd(stats) 로 전달 — 80% 이상 재생한 경우에만 자동 읽음 +1 (마지막 절만 들은 경우 제외)
-   신구약 성경읽기 v1.5.6 */
+   - v1.5.7: (1) AI 음성 캐시 키(gKey·eKey) 끝에 절 본문 텍스트 해시(textHash, djb2) 추가 — 같은 번역본 id 라도 본문이 바뀌면 옛 캐시 음성을 재사용하지 않음
+             (2) 재생 배속을 audio.playbackRate 와 함께 audio.defaultPlaybackRate 에도 설정 — 모바일 브라우저가 재생 시작·로드 때 배속을 1.0 으로 되돌리는 문제 방지
+             (3) setApiKey() 로 Google API 키가 바뀌면 인증·결제·할당량 오류('error') 우회와 세션 우회를 자동 해제해 새 키로 다시 시도 — 이번 달 글자 수(chars)와 월 안전 상한('limit') 우회는 유지
+   신구약 성경읽기 v1.5.7 */
 (function (root) {
   'use strict';
 
@@ -386,17 +389,23 @@
   }
 
   // ── AI 음성 합성 요청 — Google Cloud TTS ────────────────────────────
-  // v1.5.6: 캐시 키 = 엔진 | 번역본 | 책:장:절 | 목소리
+  // v1.5.6: 캐시 키 = 엔진 | 번역본 | 책:장:절 | 목소리 (v1.5.7: | 절 본문 텍스트 해시 추가)
   //  - 합성은 항상 1.0 배속(SYNTH_RATE)으로 요청하고 배속은 재생할 때 audio.playbackRate 로만 적용하므로
   //    키에 배속을 넣지 않는다(배속을 바꿔도 같은 음성을 재사용하고 재생 중에도 즉시 반영).
   //  - 번역본 키(chapterVer)를 넣어 개역한글 ↔ 내 번역본을 바꾸면 같은 책·장·절이라도 새로 합성한다.
+  //  - v1.5.7: 절 본문 텍스트 해시(textHash)를 넣어 같은 번역본 id 를 수정된 본문으로 다시 불러와도 옛 캐시 음성을 재사용하지 않는다.
+  function textHash(t) {
+    var h = 5381, s = String(t || '');
+    for (var i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+    return h.toString(36);
+  }
   function gKey(item) {
-    return 'g|' + chapterVer + '|' + chapterBook + ':' + chapterNo + ':' + (item ? item.v : 0) + '|' + googleVoice;
+    return 'g|' + chapterVer + '|' + chapterBook + ':' + chapterNo + ':' + (item ? item.v : 0) + '|' + googleVoice + '|' + textHash(item && item.text);
   }
 
   // ── AI 음성 합성 요청 — 무료 AI 음성(bible-tts Worker) ───────────────
   function eKey(item) {
-    return 'e|' + chapterVer + '|' + chapterBook + ':' + chapterNo + ':' + (item ? item.v : 0) + '|' + edgeVoice;
+    return 'e|' + chapterVer + '|' + chapterBook + ':' + chapterNo + ':' + (item ? item.v : 0) + '|' + edgeVoice + '|' + textHash(item && item.text);
   }
 
   function cloudKey(item) {
@@ -671,7 +680,8 @@
     audio = a; audioUrl = url; audioVerse = i;
     try { a.src = url; } catch (e) {}
     // v1.5.6: 합성은 1.0 배속이므로 배속은 여기(재생)에서 한 번만 적용한다. preservesPitch(기본 true)로 음높이는 유지
-    try { a.playbackRate = clampRate(rate); } catch (e) {}
+    // v1.5.7: defaultPlaybackRate 도 함께 설정 — 일부 모바일 브라우저가 재생 시작·로드 때 playbackRate 를 1.0 으로 되돌리는 문제 방지
+    try { a.defaultPlaybackRate = a.playbackRate = clampRate(rate); } catch (e) {}
     try { a.preservesPitch = true; a.mozPreservesPitch = true; a.webkitPreservesPitch = true; } catch (e) {}
 
     var started = false;
@@ -912,7 +922,7 @@
       if (isCloud()) {
         // v1.5.6: 합성은 항상 1.0 배속이고 캐시 키에 배속이 없다 — 재생 중인 절과 다음 절 모두
         //          같은 음성을 audio.playbackRate = clampRate(rate) 로만 즉시 배속 조절한다 (재합성 불필요)
-        if (audio) { try { audio.playbackRate = clampRate(rate); } catch (e) {} }
+        if (audio) { try { audio.defaultPlaybackRate = audio.playbackRate = clampRate(rate); } catch (e) {} }
       } else if (!paused) {
         // 듣는 중 배속을 바꾸면 현재 절부터 새 배속으로 다시 읽는다
         gen++;
@@ -937,7 +947,8 @@
     previewAudio = a;
     try { a.src = url; } catch (e) {}
     // v1.5.6: 미리 듣기도 합성은 1.0 배속이라 재생할 때 배속을 적용한다
-    try { a.playbackRate = clampRate(useRate != null ? useRate : 1.0); } catch (e) {}
+    // v1.5.7: defaultPlaybackRate 도 함께 설정 (재생 시작·로드 때 배속이 1.0 으로 되돌아가는 문제 방지)
+    try { a.defaultPlaybackRate = a.playbackRate = clampRate(useRate != null ? useRate : 1.0); } catch (e) {}
     try { a.preservesPitch = true; a.mozPreservesPitch = true; a.webkitPreservesPitch = true; } catch (e) {}
     a.onended = function () { if (previewAudio === a) stopPreviewAudio(); };
     a.onerror = function () {
@@ -1072,7 +1083,19 @@
     setEngine: function (e) { if (e === 'device' || e === 'edge' || e === 'google') engine = e; },
     getEngine: function () { return engine; },
     // Google Cloud TTS 설정
-    setApiKey: function (k) { apiKey = k ? String(k).trim() : ''; },
+    // v1.5.7: API 키가 바뀌면 Google 인증·결제·할당량 오류('error') 우회와 이번 듣기(세션) 우회를 자동으로 풀어 새 키로 다시 시도한다.
+    //          이번 달 사용 글자 수(chars)는 그대로 두고, 월 안전 상한('limit') 우회는 해제하지 않는다.
+    setApiKey: function (k) {
+      var next = k ? String(k).trim() : '';
+      if (next === apiKey) return;
+      apiKey = next;
+      clearGoogleSessionFallback();
+      if (googleFallback && googleFallbackReason === 'error') {
+        root.BTTS.retryGoogle();   // 지속 우회 기록만 해제(글자 수 유지) + onUsage 로 설정 화면 갱신
+      } else if (handlers.onUsage) {
+        try { handlers.onUsage(); } catch (e) {}
+      }
+    },
     getApiKey: function () { return apiKey; },
     setGoogleVoice: function (n) {
       if (!n) return;
