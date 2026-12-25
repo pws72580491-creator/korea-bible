@@ -1,4 +1,6 @@
-# 📖 신구약 성경읽기 v1.5.7
+# 📖 신구약 성경읽기 v1.5.8
+
+**v1.5.8 수정:** TXT 불러오기에서 `12:5`·`12장` 이 창세기로 분류되던 문제, AI 음성을 일시정지 후 바로 재개하면 같은 절을 두 번 요청하던 문제, 미리 듣기와 본문 음성 겹침, 사용 중인 번역본 삭제 뒤에도 듣기가 계속되던 문제, 백업 복원 뒤 읽기 화면이 갱신되지 않던 문제.
 
 개역한글(1961, Public Domain) 66권 전체를 오프라인에서 읽는 **PWA(설치형 웹앱)**입니다.
 휴대폰 세로 화면에 맞춘 읽기 화면, **무료 오픈 라이선스 본문 글꼴 6종 선택**, 365일 통독표, 소리 내어 읽기(기기 내장 음성 + **무료 AI 음성** + **Google Cloud AI 음성**, 배속 0.6x~2.0x, **이어 듣기**, **장 끝 자동 읽음 체크**, **Google 월 무료 안전 상한 도달·오류 시 무료 AI 음성 자동 전환**),
@@ -82,15 +84,15 @@
 index.html          앱 셸 (읽기·목차·통독·검색·보관함·설정 시트)
 style.css           테마(라이트/세피아/다크)와 반응형 스타일
 manifest.json       PWA 매니페스트 (이름 신구약 성경읽기 / 단축명 성경읽기 / standalone)
-sw.js               서비스 워커 — 앱 셸·본문 오프라인 캐시 (korea-bible-v1.5.7)
+sw.js               서비스 워커 — 앱 셸·본문 오프라인 캐시 (korea-bible-v1.5.8)
 vercel.json         Vercel 배포용 캐시 헤더
 data/krv.json       성경전서 개역한글판 66권 1,189장 31,101절 (경량 구조)
 js/books.js         66권 메타데이터 + 책 별칭(약어·영문) 테이블
 js/store.js         localStorage(설정·읽음 횟수/연도별 kb.read.v1·표시·이어 듣기 위치 kb.ttsResume.v1·Google TTS 월간 사용량 kb_google_tts_usage) + IndexedDB(내 성경 파일 · AI 음성 캐시 tts_audio, DB v2). v1.4.0 읽음 API(getChapterReadCount·getChapterYearReadCount·incrementRead·decrementRead·toggleRead·getReadingStats)와 옛 읽음 데이터 자동 이전, v1.5.3 Google 사용량 API(googleUsageLoad·googleUsageAdd·googleUsageSetFallback·googleUsageReset)
 js/parser.js        내 성경 파일 파서 (JSON/JSONL/TXT)
 js/plan.js          365일 통독표 생성 (1,189장 고른 분배) + 몇 독(회독·연간) 표시 문구 헬퍼(yearRoundText·totalRoundText·yearReadsText)
-js/tts.js           Web Speech API TTS + 무료 AI 음성(Edge TTS Worker) + Google Cloud TTS(합성·캐시·prefetch·Audio 재생 · v1.5.3 월간 안전 상한 카운터·자동 전환 · v1.5.4 백그라운드·외부 일시정지 상태 동기화 · v1.5.6 합성 1.0 배속+재생 playbackRate 배속, 번역본별 캐시 키, 일시적 오류 세션 우회·retryGoogle, 재생 절 수(onEnd stats) · v1.5.7 캐시 키에 절 본문 텍스트 해시(textHash), defaultPlaybackRate 배속 유지, API 키 변경 시 오류 우회 자동 해제) + WakeLock
-js/app.js           UI 컨트롤러 전체 (v1.5.0: 본문 글꼴 6종 지연 로드·글꼴 선택 시트 / v1.5.1: 자동 스크롤 장 끝 10초 대기 / v1.5.2: 새 장 시작 10초 대기 / v1.5.3: Google 음성 월간 사용 글자 수·안전 상한 표시·자동 전환 안내·사용량 초기화 / v1.5.4: 버전 표기 1.5.4 / v1.5.5: 상단 진행 막대를 현재 책의 장 진행률로 / v1.5.6: 리뷰 버그 14건 수정 — 메모 초안 보존·번역본 전환 시 읽기 화면 동기화·읽음 배지 동기화·북마크 토스트·뒤로가기 history·자동 넘김 시 화면 유지·통독표 체크 해제 1회 차감·백업 복원 읽음 횟수 보존·절 화면 낭독기 라벨·개인정보 문구 / v1.5.7: 버전 표기 1.5.7)
+js/tts.js           Web Speech API TTS + 무료 AI 음성(Edge TTS Worker) + Google Cloud TTS(합성·캐시·prefetch·Audio 재생 · v1.5.3 월간 안전 상한 카운터·자동 전환 · v1.5.4 백그라운드·외부 일시정지 상태 동기화 · v1.5.6 합성 1.0 배속+재생 playbackRate 배속, 번역본별 캐시 키, 일시적 오류 세션 우회·retryGoogle, 재생 절 수(onEnd stats) · v1.5.7 캐시 키에 절 본문 텍스트 해시(textHash), defaultPlaybackRate 배속 유지, API 키 변경 시 오류 우회 자동 해제 · v1.5.8 받는 중 선요청(prefetch) 보관으로 일시정지 후 재개 중복 요청 방지, resume 시 미리 듣기 중지·이전 요청 콜백 무시) + WakeLock
+js/app.js           UI 컨트롤러 전체 (v1.5.0: 본문 글꼴 6종 지연 로드·글꼴 선택 시트 / v1.5.1: 자동 스크롤 장 끝 10초 대기 / v1.5.2: 새 장 시작 10초 대기 / v1.5.3: Google 음성 월간 사용 글자 수·안전 상한 표시·자동 전환 안내·사용량 초기화 / v1.5.4: 버전 표기 1.5.4 / v1.5.5: 상단 진행 막대를 현재 책의 장 진행률로 / v1.5.6: 리뷰 버그 14건 수정 — 메모 초안 보존·번역본 전환 시 읽기 화면 동기화·읽음 배지 동기화·북마크 토스트·뒤로가기 history·자동 넘김 시 화면 유지·통독표 체크 해제 1회 차감·백업 복원 읽음 횟수 보존·절 화면 낭독기 라벨·개인정보 문구 / v1.5.7: 버전 표기 1.5.7 / v1.5.8: 사용 중인 번역본 삭제 시 듣기 정지·선요청 비움, 백업 복원 시 엔진이 바뀌면 듣기 정지·다른 화면에서 복원해도 읽기 화면 갱신, 버전 표기 1.5.8)
 icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon / favicon
 ```
 
@@ -131,7 +133,7 @@ icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon /
   `assetlinks.json`은 배포 도메인과 서명 키 SHA-256이 정해지면 기존 Deliv APK 빌드 절차와
   같은 방식으로 추가하면 됩니다.
 - 버전을 올릴 때는 `sw.js`의 `VERSION`과 `CACHE_NAME`을 함께 올려야 새 파일이 캐시됩니다.
-  (현재 `v1.5.7` — `manifest.json`의 `version`, 설정 화면 정보의 `v1.5.7`, `js/app.js`의 `APP_VERSION`도 함께 표기)
+  (현재 `v1.5.8` — `manifest.json`의 `version`, 설정 화면 정보의 `v1.5.8`, `js/app.js`의 `APP_VERSION`도 함께 표기)
 
 ---
 
@@ -274,3 +276,15 @@ icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon /
    - 같은 번역본 id(예: 개역한글 `krv`)의 파일을 수정된 본문으로 다시 불러와도 본문이 다르면 캐시 키가 달라져 옛 캐시 음성을 재사용하지 않고 새로 합성합니다.
 2. **`defaultPlaybackRate` 함께 설정 (`js/tts.js`)** — `startAudio()` · `playPreviewBlob()` · `setRate()`(재생 중 배속 변경)에서 `audio.defaultPlaybackRate = audio.playbackRate = clampRate(rate)` 로 함께 설정합니다. 일부 모바일 브라우저가 재생 시작·로드 때 `playbackRate` 를 `1.0` 으로 되돌리는 문제를 막습니다.
 3. **Google API 키를 바꾸면 오류 우회 자동 해제 (`js/tts.js` `setApiKey`)** — `setApiKey(k)` 에서 키가 실제로 바뀌면 세션 우회(`googleSessionFallback`)를 지우고, 인증·결제·할당량 오류 우회(`fallbackReason === 'error'`) 중이면 `retryGoogle()` 을 자동 호출해 새 키로 다시 시도합니다. 이번 달 사용 글자 수(`chars`)는 그대로 두고, 월 안전 상한 우회(`fallbackReason === 'limit'`)는 해제하지 않습니다. `onUsage` 가 호출되어 설정 화면의 **「Google 음성 다시 시도」** 버튼이 즉시 숨겨집니다.
+
+---
+
+## 16. v1.5.8 버그 5건 수정 (v1.5.7 위에 추가)
+
+1. **TXT 불러오기에서 숫자만 있는 줄이 창세기로 읽히던 문제 (`js/parser.js`)** — `hasLetter(s)` 검사를 넣어 `headingBookId`·`RE_BOOK_HEAD`·`RE_BOOK_CH_SENT`·`RE_BOOK_CHAPTER_ONLY` 에서 글자 없는 숫자(`12:5`, `12장` 등)를 책 번호로 보지 않습니다. 출애굽기 본문의 `12:5 여호와의 유월절…` 이 창세기 2:5 로 잘못 들어가던 문제를 고쳤습니다.
+2. **AI 음성 일시정지 후 바로 재개하면 같은 절을 두 번 요청하던 문제 (`js/tts.js`)** — 받는 중인 `prefetch` 요청을 일시정지 중에도 보관해 재개 때 같은 요청을 재사용합니다(Google TTS 글자 수 이중 차감 방지). 일시정지 중 실패한 요청은 비우고, `resume()` 에서 `gen++` 로 일시정지 전 요청의 콜백을 무시합니다.
+3. **미리 듣기와 본문 음성 겹침 (`js/tts.js`)** — `resume()` 에서 `stopPreviewAudio()` 를 먼저 호출해 미리 듣기 소리와 본문 읽기가 겹치지 않습니다.
+4. **사용 중인 번역본을 지운 뒤에도 듣기가 계속되던 문제 (`js/app.js`)** — 활성 내 번역본(`settings.activeCustomId === m.id && !isKrv()`)을 삭제할 때 `stopTts()` 와 `TTS.clearPrefetch()` 를 호출합니다.
+5. **백업 복원 뒤 읽기 화면이 갱신되지 않던 문제 (`js/app.js`)** — 복원 시 엔진이 바뀌면(`TTS.getEngine() !== settings.ttsEngine`) 듣기를 멈추고, 읽기 화면이 아닌 곳에서 복원하면 `readerDirty = true` 로 표시해 읽기 화면으로 돌아올 때 형광펜·메모·북마크가 바로 그려지게 합니다.
+
+---

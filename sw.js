@@ -1,7 +1,7 @@
-/* 서비스 워커 — 오프라인 캐시 (신구약 성경읽기 v1.5.7) */
+/* 서비스 워커 — 오프라인 캐시 (신구약 성경읽기 v1.5.8) */
 'use strict';
 
-const VERSION = 'v1.5.7';
+const VERSION = 'v1.5.8';
 const CACHE_NAME = 'korea-bible-' + VERSION;
 
 // 앱 셸 전체를 설치 시 미리 캐시한다.
