@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.5.5 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.5.6 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -8,7 +8,7 @@
   var Plan = window.BPlan;
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.5.5';
+  var APP_VERSION = '1.5.6';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -101,6 +101,8 @@
   var chapterVerses = [];         // 현재 장 [{v, text}]
   var selectedVerse = 0;
   var sheetNoteDirty = false;
+  var sheetCtx = { b: 0, c: 0, v: 0 };   // v1.5.6: 절 시트가 열린 장·절 — 듣기 자동 넘김으로 장이 바뀌어도 시트 내용·메모를 보존
+  var readerDirty = false;               // v1.5.6: 읽기 화면 밖에서 번역본이 바뀌면 true → 읽기 화면 복귀 시 다시 그림
 
   var libTestament = 'OT';
   var openBookId = 0;
@@ -197,6 +199,8 @@
     return meta ? meta.name : '내 번역본';
   }
   function currentlyCustomId() { return isKrv() ? null : settings.activeCustomId; }
+  // v1.5.6: AI 음성 캐시 키에 넣는 번역본 식별자 — 개역한글 'krv' · 내 번역본 'c-<불러온 파일 id>'
+  function translationKey() { return isKrv() ? 'krv' : ('c-' + settings.activeCustomId); }
 
   function prepRecord(rec) {
     rec.byId = {};
@@ -472,6 +476,11 @@
     else if (name === 'plan') renderPlan();
     else if (name === 'search') { updateSearchSub(); populateSearchBooks(); }
     else if (name === 'marks') renderMarks();
+    else if (name === 'reader') {
+      // v1.5.6: 다른 탭에서 바꾼 번역본을 읽기 화면에 반영하고, 통독표·목차에서 바꾼 읽음 배지도 맞춘다
+      if (readerDirty) { readerDirty = false; renderReader({ keepScroll: true }); }
+      else { updateFooter(); updateListenButtons(); updateGlobalProgress(); }
+    }
     updateAppbar();
   }
 
@@ -561,11 +570,15 @@
         ve.dataset.v = String(v);
         ve.setAttribute('role', 'button');
         ve.setAttribute('tabindex', '0');
-        ve.setAttribute('aria-label', v + '절');
-        ve.appendChild(el('span', 'vnum', String(v)));
+        // v1.5.6: aria-label(v + '절')이 절 본문을 덮어써 화면 낭독기가 "1절"만 읽던 문제 수정 —
+        //          화면의 절 번호는 낭독기에서 숨기고, 앞에 읽어 줄 "N절 "을 sr-only 로 넣어 본문까지 읽게 한다
+        var vnum = el('span', 'vnum', String(v));
+        vnum.setAttribute('aria-hidden', 'true');
+        ve.appendChild(vnum);
         var flags = el('span', 'vflags');
         flags.hidden = true;
         ve.appendChild(flags);
+        ve.appendChild(el('span', 'sr-only', v + '절 '));
         ve.appendChild(el('span', 'vtext', t));
         applyMarkToEl(ve, b, c, v);
         (function (vv) {
@@ -645,14 +658,19 @@
     c = clamp(parseInt(c, 10) || 1, 1, canonicalCount(b));
     if (!opts.keepTts) stopTts();
     if (!opts.keepAutoScroll) stopAutoScroll();
-    closeVerseSheet(true);
+    // v1.5.6: 시트에 저장하지 않은 메모가 있으면 버리지 않고 저장한 뒤 닫는다 (skipSave=true → false).
+    //          opts.keepSheet(듣기 자동 넘김)이면 열려 있는 메모 편집 시트를 그대로 둔다 (시트는 sheetCtx 로 자기 장·절을 기억).
+    if (!opts.keepSheet) closeVerseSheet(false);
     current = { b: b, c: c };
     settings.lastPos = { b: b, c: c };
     saveSettings();
-    if (activeView !== 'reader') showView('reader');
+    // v1.5.6: opts.noView — 검색·목차·통독표·보관함을 보는 중에 듣기 자동 넘김이 일어나도 화면(view)을 빼앗지 않는다
+    if (opts.noView) {
+      if (activeView === 'reader') updateAppbar();
+    } else if (activeView !== 'reader') showView('reader');
     else updateAppbar();
     renderReader(opts);
-    if (opts.push !== false) {
+    if (opts.push !== false && !opts.noView) {
       try { history.pushState({ b: b, c: c }, '', '#' + b + '-' + c); } catch (e) {}
     }
   }
@@ -717,7 +735,9 @@
     var texts = getChapterTexts(b, c);
     var text = texts && texts[v - 1] ? texts[v - 1] : '';
     if (!text) return;
+    // v1.5.6: 시트가 열린 장·절을 따로 기억한다 (듣기 자동 넘김으로 current 가 바뀌어도 메모가 새 장에 저장되지 않게)
     selectedVerse = v;
+    sheetCtx = { b: b, c: c, v: v };
     var all = document.querySelectorAll('.verse.selected');
     for (var i = 0; i < all.length; i++) all[i].classList.remove('selected');
     var ve = document.getElementById('verse-' + b + '-' + c + '-' + v);
@@ -734,7 +754,7 @@
   }
 
   function updateSheetUI() {
-    var m = getMark(current.b, current.c, selectedVerse) || {};
+    var m = getMark(sheetCtx.b, sheetCtx.c, sheetCtx.v) || {};
     var sw = document.querySelectorAll('#vs-swatches .swatch');
     for (var i = 0; i < sw.length; i++) {
       var h = sw[i].dataset.hl;
@@ -746,8 +766,8 @@
   }
 
   function commitSheetNote(silent) {
-    var b = current.b, c = current.c, v = selectedVerse;
-    if (!v) return;
+    var b = sheetCtx.b, c = sheetCtx.c, v = sheetCtx.v;
+    if (!v || !b) return;
     var val = $('vs-note').value.trim();
     var exist = (getMark(b, c, v) || {}).note || '';
     if (val === exist) { $('vs-note-status').textContent = ''; return; }
@@ -760,11 +780,13 @@
   function closeVerseSheet(skipSave) {
     var ov = $('verse-sheet');
     if (ov.hidden) return;
-    if (!skipSave && sheetNoteDirty) commitSheetNote(true);
+    // v1.5.6: 시트를 닫을 때 저장하지 않은 메모는 버리지 않고 조용히 저장한다 (아래 skipSave 는 호환용으로만 남김)
+    if (sheetNoteDirty) commitSheetNote(true);
     ov.hidden = true;
     var all = document.querySelectorAll('.verse.selected');
     for (var i = 0; i < all.length; i++) all[i].classList.remove('selected');
     selectedVerse = 0;
+    sheetCtx = { b: 0, c: 0, v: 0 };
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -792,14 +814,18 @@
       }
     }
     ttsPos = { b: current.b, c: current.c };
-    var ok = TTS.start(chapterVerses, idx, { rate: settings.ttsRate, book: current.b, chapter: current.c });
+    var ok = TTS.start(chapterVerses, idx, { rate: settings.ttsRate, book: current.b, chapter: current.c, ver: translationKey() });
     if (!ok) { ttsPos = null; toast('읽을 본문이 없습니다.'); return false; }
     updateTtsBar();
     return true;
   }
 
   function startTtsFromVerse(v) {
-    closeVerseSheet(true);
+    // v1.5.6: 「여기서 듣기」로 시트를 닫을 때 저장하지 않은 메모를 버리지 않고 저장한다.
+    //          듣기 자동 넘김으로 화면의 장이 이미 바뀐 뒤라면 시트가 열린 장으로 돌아가서 그 절부터 듣는다.
+    var ctxB = sheetCtx.b || current.b, ctxC = sheetCtx.c || current.c;
+    closeVerseSheet(false);
+    if (ctxB !== current.b || ctxC !== current.c) openChapter(ctxB, ctxC, { verse: v });
     startTtsForChapter(v);
   }
 
@@ -940,10 +966,13 @@
       onUsage: function () { refreshGoogleUsageUI(); },
       onFallback: function (info) {
         // v1.5.3: Google Cloud TTS 안전 상한 도달/오류 → 재생을 멈추지 않고 무료 AI 음성으로 자동 전환
+        // v1.5.6: 'transient' = 네트워크·5xx 일시 오류 — 이번 듣기에서만 우회하고 다음 듣기 때 Google 재시도
         var reason = info && info.reason;
-        toast(reason === 'error'
-          ? 'Google 음성 연결 오류로 무료 AI 음성으로 자동 전환합니다'
-          : 'Google 무료 안전 상한에 도달해 무료 AI 음성으로 자동 전환합니다', 5200);
+        toast(reason === 'transient'
+          ? 'Google 음성 연결이 잠시 불안정해 이번 듣기 동안 무료 AI 음성으로 이어서 재생합니다 (다음 듣기 때 Google 다시 시도)'
+          : (reason === 'error'
+            ? 'Google 음성 연결 오류로 무료 AI 음성으로 자동 전환합니다'
+            : 'Google 무료 안전 상한에 도달해 무료 AI 음성으로 자동 전환합니다'), 5200);
         refreshGoogleUsageUI();
       },
       onError: function (err) {
@@ -960,21 +989,31 @@
           console.warn('[TTS]', err);
         }
       },
-      onEnd: function () {
+      onEnd: function (stats) {
         // 현재 장을 끝까지 읽음 → 다음 장 자동 넘김
         // v1.4.0: 마지막 절까지 다 들었을 때(onEnd)만 자동으로 읽음 +1.
         // 중간에 ⏹ 정지·일시정지는 TTS 가 onEnd 를 부르지 않으므로 체크되지 않는다.
+        // v1.5.6: 이번 듣기에서 그 장 전체 절의 80% 이상(TTS READ_MIN_RATIO)을 실제로 재생했을 때만 읽음 +1.
+        //          마지막 절만 들은 경우처럼 일부만 들으면 읽음 횟수를 올리지 않는다 (stats 는 TTS 가 넘겨준다).
         if (!ttsPos) { updateTtsBar(); return; }
         var from = ttsPos;
-        var newCount = Store.incrementRead(from.b, from.c);
-        var readNote = '「' + bookName(from.b) + ' ' + from.c + '장」 읽음 (' + newCount + '회)';
+        var total = stats && stats.total ? stats.total : 0;
+        var playedN = stats && stats.played != null ? stats.played : total;
+        var counted = stats ? !!stats.counted : true;
+        var newCount = 0, readNote = '';
+        if (counted) {
+          newCount = Store.incrementRead(from.b, from.c);
+          readNote = '「' + bookName(from.b) + ' ' + from.c + '장」 읽음 (' + newCount + '회)';
+        } else {
+          readNote = '「' + bookName(from.b) + ' ' + from.c + '장」 ' + playedN + '/' + total + '절만 들어 읽음 횟수는 올리지 않았습니다';
+        }
         if (!settings.ttsAutoNext) {
           // 한 장을 끝까지 다 들었으면 이어 듣기 위치를 지운다 (다음엔 1절부터) — v1.3.1
           clearTtsResumeFor(from.b, from.c);
           ttsPos = null;
           updateTtsBar();
           refreshAfterReadChange();   // 읽음 횟수·진도 즉시 갱신
-          toast('이 장을 다 읽었습니다 · ' + readNote, 2600);
+          toast(counted ? ('이 장을 다 읽었습니다 · ' + readNote) : readNote, counted ? 2600 : 3600);
           return;
         }
         var next = adjacent(from.b, from.c, 1);
@@ -985,10 +1024,13 @@
           ttsPos = null;
           updateTtsBar();
           refreshAfterReadChange();
-          toast('마지막 장까지 다 읽었습니다 · ' + readNote, 2600);
+          toast(counted ? ('마지막 장까지 다 읽었습니다 · ' + readNote) : readNote, 2600);
           return;
         }
-        openChapter(next.b, next.c, { keepTts: true });
+        // v1.5.6: 검색·목차·통독표·보관함을 보고 있으면 화면을 빼앗지 않고 듣기(내부 장·진행 막대·미니 플레이어)만 다음 장으로 넘긴다
+        var stayView = activeView !== 'reader';
+        var keepSheet = !$('verse-sheet').hidden;   // 메모 편집 중이면 시트와 입력 내용을 그대로 둔다
+        openChapter(next.b, next.c, { keepTts: true, noView: stayView, keepSheet: keepSheet });
         refreshAfterReadChange();   // 화면 헤더·진도 표시 즉시 갱신
         if (chapterVerses.length) {
           // 자동 넘김으로 다음 장 1절이 시작되면 이어 듣기 위치도 새 장 1절로 갱신된다
@@ -1476,14 +1518,41 @@
   function toggleDay(d) {
     var items = planDays[d - 1].items;
     var all = dayAllRead(d);
+    if (all) {
+      // v1.5.6: 통독표 체크를 풀 때 clearRead 로 누적 횟수를 통째로 지우지 않고, 장마다 1회씩만 줄인다 (누적 기록 보존).
+      //          2회 이상 누적된 장이 있으면 1회만 줄어 계속 읽음 상태로 남으므로 먼저 확인한다.
+      var multi = 0;
+      for (var k = 0; k < items.length; k++) {
+        if (Store.getChapterReadCount(items[k].b, items[k].c) > 1) multi++;
+      }
+      if (multi > 0) {
+        var ok = window.confirm(d + '일차 장 중 ' + multi + '장은 2회 이상 읽은 기록이 있습니다.\n' +
+          '읽음 표시를 해제하면 이 날의 장마다 읽은 횟수를 1회씩 줄입니다 (누적 횟수는 지우지 않습니다).\n계속할까요?');
+        if (!ok) return;
+      }
+      items.forEach(function (it) {
+        if (Store.getChapterReadCount(it.b, it.c) > 0) Store.decrementRead(it.b, it.c);
+      });
+      renderPlan();
+      updateGlobalProgress();
+      if (activeView === 'reader') updateFooter();
+      var stillRead = dayAllRead(d);
+      var remain = 0;
+      items.forEach(function (it) { if (Store.getChapterReadCount(it.b, it.c) > 0) remain++; });
+      toast(stillRead
+        ? (d + '일차 읽음 횟수를 1회씩 줄였습니다 (누적 기록이 남아 계속 읽음 상태)')
+        : (remain > 0
+          ? (d + '일차 읽음 표시를 해제했습니다 · ' + remain + '장은 누적 기록이 남아 읽음 상태')
+          : (d + '일차 읽음 표시를 해제했습니다')));
+      return;
+    }
     items.forEach(function (it) {
-      if (all) Store.clearRead(it.b, it.c);
-      else if (Store.getChapterReadCount(it.b, it.c) === 0) Store.incrementRead(it.b, it.c);
+      if (Store.getChapterReadCount(it.b, it.c) === 0) Store.incrementRead(it.b, it.c);
     });
     renderPlan();
     updateGlobalProgress();
     if (activeView === 'reader') updateFooter();
-    toast(all ? d + '일차 읽음 표시를 해제했습니다' : d + '일차(' + items.length + '장)를 읽음으로 표시했습니다');
+    toast(d + '일차(' + items.length + '장)를 읽음으로 표시했습니다');
   }
 
   function scrollToPlanDay(d) {
@@ -1681,10 +1750,13 @@
   }
 
   function applyTranslationChange() {
-    if (activeView === 'reader') renderReader({ keepScroll: false });
+    // v1.5.6: 읽기 화면 밖(목차 등)에서 번역본을 바꾸면 readerDirty 를 세워 두었다가 읽기 화면으로 돌아올 때 다시 그린다
+    readerDirty = true;
+    if (activeView === 'reader') { renderReader({ keepScroll: false }); readerDirty = false; }
     else if (activeView === 'library') renderLibrary();
     else if (activeView === 'search') { updateSearchSub(); if (searchState.q) doSearch(); }
     else if (activeView === 'marks') renderMarks();
+    else if (activeView === 'plan') renderPlan();
     refreshTranslationUI();
     renderCustomList();
     updateTtsBar();
@@ -1692,6 +1764,7 @@
 
   function setTranslation(mode, customId) {
     stopTts();
+    if (TTS.clearPrefetch) TTS.clearPrefetch();   // v1.5.6: 번역본이 바뀌면 옛 번역본의 선요청(prefetch)을 버린다
     if (mode === 'krv') {
       settings.translation = 'krv';
       saveSettings();
@@ -1796,7 +1869,7 @@
         customMeta.push({ id: id, name: res.name, importedAt: record.importedAt, fileName: file.name, stats: res.stats });
         saveCustomMeta();
         var b = document.createElement('b'); b.textContent = '「' + res.name + '」';
-        var parts = [b, ' 저장 완료 — ' + res.stats.books + '권 ' + res.stats.chapters + '장 ' + res.stats.verses + '절\n이 기기(IndexedDB)에만 저장되었고 외부로 전송되지 않았습니다.'];
+        var parts = [b, ' 저장 완료 — ' + res.stats.books + '권 ' + res.stats.chapters + '장 ' + res.stats.verses + '절\n이 기기(IndexedDB)에만 저장됩니다. AI 음성(무료 AI 음성·Google Cloud AI 음성)으로 들을 때는 낭독할 절의 본문만 해당 음성 서버로 합성 요청됩니다(기기 내장 음성은 전송 없음).'];
         if (res.warnings && res.warnings.length) parts.push('\n참고: ' + res.warnings.slice(0, 3).join(' / '));
         showImportResult(parts, false);
         toast('내 성경으로 저장했습니다 (' + res.stats.verses + '절)');
@@ -2009,7 +2082,7 @@
     var ghint = $('st-google-hint');
     if (ghint) {
       ghint.textContent = (cur ? '선택: ' + cur.label + ' · ' : '') +
-        'Google Cloud TTS API로 절 단위 합성해 재생합니다(인터넷 필요). 이번 달 무료 안전 상한에 도달하거나 연결 오류가 나면 무료 AI 음성으로 자동 전환합니다.';
+        'Google Cloud TTS API로 절 단위 합성해 재생합니다(인터넷 필요). 이번 달 무료 안전 상한 또는 인증·결제·할당량 오류(401·402·403·429)가 나면 이번 달 동안 무료 AI 음성으로 자동 전환하고, 네트워크·서버 오류(5xx)는 이번 듣기에서만 우회한 뒤 다음 듣기 때 다시 시도합니다.';
     }
     refreshGoogleUsageUI();
   }
@@ -2018,7 +2091,12 @@
   function googleUsageLine(info) {
     if (!info) return '';
     var text = '이번 달 사용: ' + fmtComma(info.used) + '자 / 안전 상한 ' + fmtComma(info.cap) + '자 (초과 시 무료 AI 음성 자동 전환)';
-    if (info.fallback) text += ' · 지금 무료 AI 음성으로 자동 전환 중';
+    if (info.fallback) {
+      text += ' · 지금 무료 AI 음성으로 자동 전환 중';
+      if (info.fallbackReason === 'error') text += ' (Google 인증·결제·할당량 오류)';
+    } else if (info.sessionFallback) {
+      text += ' · 이번 듣기에서만 무료 AI 음성으로 우회 중 (다음 듣기 때 Google 다시 시도)';
+    }
     return text;
   }
   function refreshGoogleUsageUI() {
@@ -2026,7 +2104,17 @@
     if (!el || !TTS.getGoogleUsage) return;
     var info = TTS.getGoogleUsage(settings.ttsGoogleVoice);
     el.textContent = googleUsageLine(info);
-    el.classList.toggle('fallback', !!info.fallback);
+    el.classList.toggle('fallback', !!(info.fallback || info.sessionFallback));
+    // v1.5.6: 인증·결제·할당량 오류로 이번 달 지속 우회 중일 때만 「Google 음성 다시 시도」 버튼을 보인다
+    var retry = $('st-google-retry');
+    if (retry) retry.hidden = !(info.fallback && info.fallbackReason === 'error');
+  }
+  // v1.5.6: 이번 달 지속 우회(인증·결제·할당량 오류)만 해제 — 이번 달 사용 글자 수는 그대로 둔다
+  function retryGoogleUI() {
+    if (!TTS.retryGoogle) return;
+    TTS.retryGoogle();
+    refreshGoogleUsageUI();
+    toast('Google 음성 자동 전환을 해제했습니다 · 이번 달 사용량은 그대로이며 다음 듣기 때 Google 음성으로 다시 시도합니다', 3600);
   }
   function resetGoogleUsageUI() {
     if (!TTS.resetGoogleUsage) return;
@@ -2286,16 +2374,27 @@
         var p = k.split(':'), b = +p[0], c = +p[1], v = +p[2];
         if (b >= 1 && b <= 66 && c >= 1 && c <= canonicalCount(b) && v >= 1 && v <= 300) markN++;
       });
-      var msg = '백업 파일을 불러옵니다.\n읽음 ' + readN + '장 · 표시 ' + markN + '개\n\n기존 기록에 합칩니다(같은 절은 백업 내용으로 덮어씀). 읽은 횟수·연도별 기록도 함께 복원됩니다. 계속할까요?';
+      var msg = '백업 파일을 불러옵니다.\n읽음 ' + readN + '장 · 표시 ' + markN + '개\n\n기존 기록에 합칩니다(표시는 같은 절이면 백업 내용으로 덮어쓰고, 읽은 횟수는 장별·연도별로 더 많은 쪽을 유지합니다). 계속할까요?';
       if (!window.confirm(msg)) return;
       // v1.4.0: 새 형식({count, years})과 옛 형식(숫자 timestamp) 모두 정규화해 병합한다
+      // v1.5.6: 예전 백업을 불러와도 이미 기록된 높은 읽은 횟수가 낮은 값으로 덮이지 않도록 연도별 최댓값으로 합친다
       var mergedRead = Store.cloneReadMap();
       Object.keys(inRead).forEach(function (k) {
         if (!/^\d{1,2}:\d{1,3}$/.test(k)) return;
         var p = k.split(':'), b = +p[0], c = +p[1];
         if (!(b >= 1 && b <= 66 && c >= 1 && c <= canonicalCount(b))) return;
         var ent = Store.normalizeReadEntry(inRead[k]);
-        if (ent) mergedRead[k] = ent;
+        if (!ent) return;
+        var cur = mergedRead[k];
+        if (!cur) { mergedRead[k] = ent; return; }
+        var years = {};
+        Object.keys(cur.years || {}).forEach(function (y) { years[y] = cur.years[y] || 0; });
+        Object.keys(ent.years || {}).forEach(function (y) {
+          if ((ent.years[y] || 0) > (years[y] || 0)) years[y] = ent.years[y];
+        });
+        var cnt = 0;
+        Object.keys(years).forEach(function (y) { if (years[y] > 0) cnt += years[y]; else delete years[y]; });
+        mergedRead[k] = { count: cnt, years: years, last: Math.max(cur.last || 0, ent.last || 0) };
       });
       Store.setReadMap(mergedRead);
       Object.keys(inMarks).forEach(function (k) {
@@ -2470,7 +2569,9 @@
     $('vs-swatches').addEventListener('click', function (e) {
       var btn = e.target.closest ? e.target.closest('.swatch') : null;
       if (!btn) return;
-      var b = current.b, c = current.c, v = selectedVerse;
+      // v1.5.6: 시트가 열린 장·절(sheetCtx)을 기준으로 동작 — 듣기 자동 넘김으로 장이 바뀌어도 같은 절에 적용
+      var b = sheetCtx.b, c = sheetCtx.c, v = sheetCtx.v;
+      if (!v) return;
       var color = btn.dataset.hl;
       var m = getMark(b, c, v) || {};
       if (!color) {
@@ -2484,15 +2585,18 @@
       updateSheetUI();
     });
     $('vs-bm').addEventListener('click', function () {
-      var b = current.b, c = current.c, v = selectedVerse;
+      var b = sheetCtx.b, c = sheetCtx.c, v = sheetCtx.v;
+      if (!v) return;
       var m = getMark(b, c, v) || {};
-      setMarkField(b, c, v, 'bm', m.bm ? '' : true);
+      var wasBm = !!m.bm;   // v1.5.6: setMarkField 가 같은 객체를 직접 고치므로 토글 전 값으로 안내 문구를 정한다 (넣고/빼기 문구가 뒤집혔던 문제)
+      setMarkField(b, c, v, 'bm', wasBm ? '' : true);
       updateSheetUI();
-      toast(m.bm ? '북마크를 해제했습니다' : '북마크에 추가했습니다');
+      toast(wasBm ? '북마크를 해제했습니다' : '북마크에 추가했습니다');
     });
-    $('vs-listen').addEventListener('click', function () { startTtsFromVerse(selectedVerse); });
+    $('vs-listen').addEventListener('click', function () { if (sheetCtx.v) startTtsFromVerse(sheetCtx.v); });
     $('vs-copy').addEventListener('click', function () {
-      var b = current.b, c = current.c, v = selectedVerse;
+      var b = sheetCtx.b, c = sheetCtx.c, v = sheetCtx.v;
+      if (!v) return;
       var text = shortRef(b, c, v) + ' ' + verseTextFor(b, c, v);
       copyText(text);
     });
@@ -2638,6 +2742,7 @@
     $('st-google-preview').addEventListener('click', previewGoogleVoice);
     $('st-google-cache-clear').addEventListener('click', clearGoogleCache);
     $('st-google-usage-reset').addEventListener('click', resetGoogleUsageUI);
+    $('st-google-retry').addEventListener('click', retryGoogleUI);
     // 무료 AI 음성 설정 (v1.3.0)
     $('st-edge-voice').addEventListener('change', function () { setEdgeVoice(this.value); });
     $('st-edge-preview').addEventListener('click', previewEdgeVoice);
@@ -2759,6 +2864,11 @@
         activeView = 'reader';
         renderReader({ keepScroll: false });
         updateGlobalProgress();
+        // v1.5.6: 첫 화면도 history 상태({ b, c })로 replaceState 해 둔다 —
+        //          다음 장으로 간 뒤 브라우저/안드로이드 뒤로가기를 누르면 popstate 가 첫 장 상태를 받아 돌아올 수 있다
+        try {
+          if (window.history && history.replaceState) history.replaceState({ b: current.b, c: current.c }, '', '#' + current.b + '-' + current.c);
+        } catch (e) {}
         var loading = $('loading');
         loading.classList.add('hide');
         setTimeout(function () { loading.style.display = 'none'; }, 350);

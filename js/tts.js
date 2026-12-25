@@ -4,7 +4,12 @@
    - v1.3.1: 절이 시작될 때마다 이어 듣기 위치(BStore.setTtsResume → localStorage kb.ttsResume.v1)를 저장
    - v1.5.3: Google Cloud TTS 월간 안전 상한 카운터(localStorage kb_google_tts_usage) · 상한 도달/할당량·인증·결제·서버·네트워크 오류 시 무료 AI 음성(bible-tts) 자동 전환
    - v1.5.4: 백그라운드·외부 일시정지 상태 동기화 — audio.onpause/onplay 외부 일시정지·재개 감지, visibilitychange 복귀 시 상태 보정, resume 시 종료된 절 처리
-   신구약 성경읽기 v1.5.4 */
+   - v1.5.6: (1) AI 음성 배속 이중 적용 제거 — 합성은 항상 1.0 배속(SYNTH_RATE)으로 요청하고 재생은 audio.playbackRate 로만 조절, 캐시 키에서 배속 제거(배속을 바꿔도 같은 캐시를 재사용하고 즉시 반영)
+             (2) 캐시 키에 번역본(chapterVer) 포함 — 개역한글 ↔ 내 번역본 전환 시 옛 번역본 음성 재사용 방지 (키 형식 'g|<번역본>|책:장:절|목소리' · 'e|<번역본>|책:장:절|목소리')
+             (3) Google TTS 자동 전환 구분 — 월 안전 상한('limit')과 인증·결제·할당량 오류(401·402·403·429, 'error')만 이번 달 지속(localStorage 저장),
+                 네트워크·5xx 같은 일시적 오류는 이번 듣기에서만 무료 AI 음성으로 우회(저장 안 함)하고 다음 듣기 때 Google 재시도. retryGoogle() 로 지속 우회만 해제(글자 수 유지)
+             (4) 이번 듣기에서 실제 재생을 시작한 절 수(played/total)를 onEnd(stats) 로 전달 — 80% 이상 재생한 경우에만 자동 읽음 +1 (마지막 절만 들은 경우 제외)
+   신구약 성경읽기 v1.5.6 */
 (function (root) {
   'use strict';
 
@@ -55,8 +60,10 @@
   // 재생을 멈추지 않고 무료 AI 음성(bible-tts)으로 즉시 우회해 같은 절부터 이어서 재생한다.
   var GOOGLE_USAGE_KEY = 'kb_google_tts_usage';
   var GOOGLE_SAFE_CAPS = { neural: 900000, wavenet: 3500000 };  // Neural2/Chirp/Studio 90% · WaveNet/Standard 87.5%
-  var googleFallback = false;        // 이번 달(또는 이번 세션) Google 우회 상태
-  var googleFallbackReason = '';     // 'limit' | 'error'
+  var googleFallback = false;        // 이번 달 동안 지속되는 Google 우회 상태 (localStorage에 저장)
+  var googleFallbackReason = '';     // 'limit' (월 안전 상한) | 'error' (인증·결제·할당량 오류 401·402·403·429)
+  var googleSessionFallback = false; // v1.5.6: 이번 듣기에서만 쓰는 임시 우회 (네트워크·5xx 등 일시적 오류 — 저장하지 않음)
+  var googleSessionReason = '';      // 'transient'
   var fallbackNoticeShown = false;   // 자동 전환 안내를 이미 보여 줬는지 (같은 세션에서 반복 방지)
   var lastUsageMonth = '';
   var googleUsageStaleMonth = false; // 저장된 기록의 달이 지난달 이하이면 true (이번 달 새 기준으로 초기화)
@@ -129,9 +136,13 @@
   function effectiveEngine() {
     if (engine === 'google') {
       syncGoogleFallback();
-      if (googleFallback) return 'edge';
+      if (googleFallback || googleSessionFallback) return 'edge';
     }
     return engine;
+  }
+  function clearGoogleSessionFallback() {
+    googleSessionFallback = false;
+    googleSessionReason = '';
   }
   function recordGoogleUsage(family, chars) {
     var rec = loadGoogleUsage();
@@ -158,19 +169,42 @@
     }
     if (handlers.onUsage) { try { handlers.onUsage(); } catch (e) {} }
   }
+  // v1.5.6: 일시적 오류(네트워크·5xx·시간 초과)는 localStorage에 저장하지 않고 이번 듣기에서만 무료 AI 음성으로 우회한다
+  function activateGoogleSessionFallback(reason) {
+    reason = reason || 'transient';
+    var was = googleSessionFallback;
+    googleSessionFallback = true;
+    googleSessionReason = reason;
+    prefetch = { key: '', promise: null };
+    if (!was) {
+      fallbackNoticeShown = true;
+      if (handlers.onFallback) { try { handlers.onFallback({ reason: 'transient', to: 'edge' }); } catch (e) {} }
+    }
+    if (handlers.onUsage) { try { handlers.onUsage(); } catch (e) {} }
+  }
   function isGoogleLimitError(err) { return !!(err && err.code === 'safe-limit'); }
-  function isGoogleFallbackError(err) {
+  // v1.5.6: 계정·인증·결제·할당량 문제(401·402·403·429) — 이번 달 동안 지속 우회(저장), 설정의 「Google 음성 다시 시도」로 해제
+  function isGoogleHardError(err) {
+    var st = Number((err && err.status) || 0);
+    return st === 401 || st === 402 || st === 403 || st === 429;
+  }
+  // v1.5.6: 일시적 오류(네트워크·5xx·시간 초과) — 이번 듣기에서만 우회(저장하지 않음)
+  function isGoogleTransientError(err) {
     if (!err) return false;
-    if (err.code === 'safe-limit' || err.code === 'network') return true;
+    if (err.code === 'network' || err.code === 'timeout') return true;
     var st = Number(err.status || 0);
-    if (st === 401 || st === 402 || st === 403 || st === 429) return true;
-    if (st >= 500 && st < 600) return true;
-    return false;
+    return st >= 500 && st < 600;
+  }
+  function isGoogleFallbackError(err) {
+    return isGoogleLimitError(err) || isGoogleHardError(err) || isGoogleTransientError(err);
   }
 
   var PREVIEW_TEXT = '여호와는 나의 목자시니 내게 부족함이 없으리로다';
+  var SYNTH_RATE = 1.0;            // v1.5.6: AI 음성 합성은 항상 1.0 배속 — 배속은 재생할 때 audio.playbackRate 로만 적용한다 (이중 적용 금지)
+  var READ_MIN_RATIO = 0.8;        // v1.5.6: 자동 읽음 +1 조건 — 이번 듣기에서 이 장 전체 절의 80% 이상을 실제로 재생했을 때
   var chapterBook = 0;             // 현재 읽는 책 번호 (캐시 키용)
   var chapterNo = 0;               // 현재 읽는 장 번호 (캐시 키용)
+  var chapterVer = '';             // v1.5.6: 현재 번역본 키 ('krv' | 'c-<id>') — 캐시 키용 (번역본이 다르면 다른 캐시)
 
   // AI 음성(edge·google) 모드 재생 상태
   var audio = null;                // 현재 재생 중인 HTMLAudioElement
@@ -180,6 +214,20 @@
   var previewAudio = null;
   var previewUrl = '';
   var previewGen = 0;
+
+  // v1.5.6: 이번 듣기(start 한 번)에서 실제 재생을 시작한 절 추적 — onEnd(stats) 로 전달
+  var played = {};
+  var playedCount = 0;
+  var runTotal = 0;
+  var lastRun = null;
+  function markPlayed(i) {
+    if (i >= 0 && i < runTotal && !played[i]) { played[i] = true; playedCount++; }
+  }
+  function endRunStats() {
+    var ratio = runTotal > 0 ? playedCount / runTotal : 0;
+    lastRun = { played: playedCount, total: runTotal, ratio: ratio, counted: runTotal > 0 && ratio >= READ_MIN_RATIO };
+    return lastRun;
+  }
 
   function clampRate(r) {
     r = Math.round(Number(r) * 10) / 10;
@@ -338,19 +386,21 @@
   }
 
   // ── AI 음성 합성 요청 — Google Cloud TTS ────────────────────────────
-  function gKey(item, r) {
-    var rr = Math.round(Number(r != null ? r : rate) * 100) / 100;
-    return 'g|' + chapterBook + ':' + chapterNo + ':' + (item ? item.v : 0) + '|' + googleVoice + '|' + rr;
+  // v1.5.6: 캐시 키 = 엔진 | 번역본 | 책:장:절 | 목소리
+  //  - 합성은 항상 1.0 배속(SYNTH_RATE)으로 요청하고 배속은 재생할 때 audio.playbackRate 로만 적용하므로
+  //    키에 배속을 넣지 않는다(배속을 바꿔도 같은 음성을 재사용하고 재생 중에도 즉시 반영).
+  //  - 번역본 키(chapterVer)를 넣어 개역한글 ↔ 내 번역본을 바꾸면 같은 책·장·절이라도 새로 합성한다.
+  function gKey(item) {
+    return 'g|' + chapterVer + '|' + chapterBook + ':' + chapterNo + ':' + (item ? item.v : 0) + '|' + googleVoice;
   }
 
   // ── AI 음성 합성 요청 — 무료 AI 음성(bible-tts Worker) ───────────────
-  function eKey(item, r) {
-    var rr = Math.round(Number(r != null ? r : rate) * 100) / 100;
-    return 'e|' + chapterBook + ':' + chapterNo + ':' + (item ? item.v : 0) + '|' + edgeVoice + '|' + rr;
+  function eKey(item) {
+    return 'e|' + chapterVer + '|' + chapterBook + ':' + chapterNo + ':' + (item ? item.v : 0) + '|' + edgeVoice;
   }
 
-  function cloudKey(item, r) {
-    return effectiveEngine() === 'edge' ? eKey(item, r) : gKey(item, r);
+  function cloudKey(item) {
+    return effectiveEngine() === 'edge' ? eKey(item) : gKey(item);
   }
 
   function b64ToBlob(b64, mime) {
@@ -362,7 +412,7 @@
     catch (e) { return bytes.buffer; }
   }
 
-  function requestGoogleAudio(text, voiceName, useRate, key) {
+  function requestGoogleAudio(text, voiceName, key) {
     var s = String(text == null ? '' : text);
     var family = googleVoiceFamily(voiceName);
     var cap = googleCapFor(family);
@@ -383,7 +433,8 @@
     var body = {
       input: { text: s },
       voice: { languageCode: 'ko-KR', name: voiceName },
-      audioConfig: { audioEncoding: 'MP3', speakingRate: clampRate(useRate) }
+      // v1.5.6: 합성은 언제나 1.0 배속 — 재생할 때 audio.playbackRate = clampRate(rate) 로만 배속을 준다 (이중 적용 없음)
+      audioConfig: { audioEncoding: 'MP3', speakingRate: SYNTH_RATE }
     };
     return root.fetch(url, {
       method: 'POST',
@@ -413,11 +464,12 @@
   }
 
   // 무료 AI 음성: POST https://bible-tts.pws72580491.workers.dev/tts { text, voice, rate } → audio/mpeg(MP3)
-  function requestEdgeAudio(text, voiceName, useRate) {
+  // v1.5.6: rate 는 항상 1.0(SYNTH_RATE) — 배속은 재생할 때 audio.playbackRate 로만 적용한다
+  function requestEdgeAudio(text, voiceName) {
     var body = {
       text: String(text),
       voice: String(voiceName || EDGE_DEFAULT_VOICE),
-      rate: clampRate(useRate)
+      rate: SYNTH_RATE
     };
     return root.fetch(EDGE_TTS_URL, {
       method: 'POST',
@@ -474,7 +526,7 @@
   }
 
   // 캐시 조회 → 없으면 합성 → 캐시 저장. 항상 { ok:true, blob } / { ok:false, err } 로 resolve.
-  function loadAudioSafe(item, key, useRate) {
+  function loadAudioSafe(item, key) {
     var p;
     if (hasBStore()) {
       p = root.BStore.ttsGet(key).catch(function () { return null; });
@@ -487,11 +539,11 @@
       var isEdge = eff === 'edge';
       var voice = isEdge ? edgeVoice : googleVoice;
       var req = isEdge
-        ? requestEdgeAudio(item.text, voice, useRate)
-        : requestGoogleAudio(item.text, voice, useRate, apiKey);
+        ? requestEdgeAudio(item.text, voice)
+        : requestGoogleAudio(item.text, voice, apiKey);
       return req.then(function (blob) {
         if (hasBStore()) {
-          return root.BStore.ttsPut({ key: key, blob: blob, text: item.text, voice: voice, rate: clampRate(useRate) })
+          return root.BStore.ttsPut({ key: key, blob: blob, text: item.text, voice: voice, rate: SYNTH_RATE })
             .then(function () { return { ok: true, blob: blob, cached: false }; }, function () { return { ok: true, blob: blob, cached: false }; });
         }
         return { ok: true, blob: blob, cached: false };
@@ -540,9 +592,9 @@
     if (effectiveEngine() === 'google' && !apiKey) return;
     if (i < 0 || i >= items.length) return;
     var item = items[i];
-    var key = cloudKey(item, rate);
+    var key = cloudKey(item);
     if (prefetch.key === key && prefetch.promise) return;
-    prefetch = { key: key, promise: loadAudioSafe(item, key, rate) };
+    prefetch = { key: key, promise: loadAudioSafe(item, key) };
   }
 
   function failCloud(code) {
@@ -557,7 +609,7 @@
     stopAudio();
     releaseWake();
     emit();
-    if (handlers.onEnd) { try { handlers.onEnd(); } catch (e) {} }
+    if (handlers.onEnd) { try { handlers.onEnd(endRunStats()); } catch (e) {} }
   }
 
   function cloudPlayFrom(i) {
@@ -568,21 +620,25 @@
     idx = i;
     var myGen = gen;
     var item = items[i];
-    var r = rate;
-    var key = cloudKey(item, r);
+    var key = cloudKey(item);
     var p;
     if (prefetch.key === key && prefetch.promise) {
       p = prefetch.promise;
       prefetch = { key: '', promise: null };
     } else {
-      p = loadAudioSafe(item, key, r);
+      p = loadAudioSafe(item, key);
     }
     p.then(function (res) {
       if (myGen !== gen || !playing || paused) return;
       if (!res || !res.ok) {
         if (eff === 'google' && isGoogleFallbackError(res && res.err)) {
-          // 안전 상한 도달 · 할당량/인증/결제/서버/네트워크 오류 → 재생을 멈추지 않고 무료 AI 음성으로 같은 절부터 이어서 재생
-          activateGoogleFallback(isGoogleLimitError(res && res.err) ? 'limit' : 'error');
+          // 재생을 멈추지 않고 무료 AI 음성으로 같은 절부터 이어서 재생
+          //  v1.5.6: 월 안전 상한('limit')과 인증·결제·할당량 오류(401·402·403·429, 'error')만 이번 달 지속 우회로 저장하고,
+          //          네트워크·5xx 같은 일시적 오류는 이번 듣기(세션)에서만 우회한다 (저장하지 않아 다음 듣기 때 Google 재시도).
+          var gErr = res && res.err;
+          if (isGoogleLimitError(gErr)) activateGoogleFallback('limit');
+          else if (isGoogleHardError(gErr)) activateGoogleFallback('error');
+          else activateGoogleSessionFallback('transient');
           cloudPlayFrom(i);
           return;
         }
@@ -590,11 +646,11 @@
         return;
       }
       prefetchVerse(i + 1);
-      startAudio(res.blob, i, myGen, item, r);
+      startAudio(res.blob, i, myGen, item);
     });
   }
 
-  function startAudio(blob, i, myGen, item, useRate) {
+  function startAudio(blob, i, myGen, item) {
     stopAudio();
     var errPlayCode = effectiveEngine() === 'edge' ? 'edge-play' : 'google-play';
     var url;
@@ -614,7 +670,9 @@
     }
     audio = a; audioUrl = url; audioVerse = i;
     try { a.src = url; } catch (e) {}
-    try { a.playbackRate = clampRate(useRate); } catch (e) {}
+    // v1.5.6: 합성은 1.0 배속이므로 배속은 여기(재생)에서 한 번만 적용한다. preservesPitch(기본 true)로 음높이는 유지
+    try { a.playbackRate = clampRate(rate); } catch (e) {}
+    try { a.preservesPitch = true; a.mozPreservesPitch = true; a.webkitPreservesPitch = true; } catch (e) {}
 
     var started = false;
     function markStart() {
@@ -627,6 +685,7 @@
         if (!started) {
           started = true;
           errStreak = 0;
+          markPlayed(i);   // v1.5.6: 이번 듣기에서 실제로 재생한 절로 기록
           noteResume(item);
           if (handlers.onVerse) { try { handlers.onVerse(i, item); } catch (e) {} }
         }
@@ -636,6 +695,7 @@
       if (started) return;
       started = true;
       errStreak = 0;
+      markPlayed(i);   // v1.5.6: 이번 듣기에서 실제로 재생한 절로 기록
       noteResume(item);
       emit();
       if (handlers.onVerse) { try { handlers.onVerse(i, item); } catch (e) {} }
@@ -683,7 +743,7 @@
       playing = false; paused = false; idx = -1;
       releaseWake();
       emit();
-      if (handlers.onEnd) { try { handlers.onEnd(); } catch (e) {} }
+      if (handlers.onEnd) { try { handlers.onEnd(endRunStats()); } catch (e) {} }
       return;
     }
     idx = i;
@@ -694,6 +754,7 @@
       u.onstart = function () {
         if (myGen !== gen) return;
         errStreak = 0;
+        markPlayed(i);   // v1.5.6: 이번 듣기에서 실제로 재생한 절로 기록
         noteResume(items[i]);
         emit();
         if (handlers.onVerse) { try { handlers.onVerse(i, items[i]); } catch (e) {} }
@@ -740,6 +801,10 @@
     if (opts.rate) rate = clampRate(opts.rate);
     chapterBook = opts.book != null ? opts.book : 0;
     chapterNo = opts.chapter != null ? opts.chapter : 0;
+    chapterVer = opts.ver != null ? String(opts.ver) : '';   // v1.5.6: 번역본별 캐시 분리
+    // v1.5.6: 새로 듣기를 시작할 때마다 일시적(세션) 우회를 풀어 Google 을 다시 시도한다. 이번 달 지속 우회(limit·error)는 그대로.
+    clearGoogleSessionFallback();
+    played = {}; playedCount = 0; runTotal = items.length; lastRun = null;
     acquireWake();
     gen++;
     var myGen = gen;
@@ -845,7 +910,8 @@
     rate = r;
     if (changed && playing) {
       if (isCloud()) {
-        // 재생 중인 절은 즉시 playbackRate 반영, 다음 절은 새 배속으로 합성(캐시 키도 배속 포함)
+        // v1.5.6: 합성은 항상 1.0 배속이고 캐시 키에 배속이 없다 — 재생 중인 절과 다음 절 모두
+        //          같은 음성을 audio.playbackRate = clampRate(rate) 로만 즉시 배속 조절한다 (재합성 불필요)
         if (audio) { try { audio.playbackRate = clampRate(rate); } catch (e) {} }
       } else if (!paused) {
         // 듣는 중 배속을 바꾸면 현재 절부터 새 배속으로 다시 읽는다
@@ -859,7 +925,7 @@
   }
 
   // ── 음성 미리 듣기 ───────────────────────────────────────────────────
-  function playPreviewBlob(blob, myGen, errCode) {
+  function playPreviewBlob(blob, myGen, errCode, useRate) {
     if (myGen !== previewGen) return;
     var url;
     try { url = root.URL.createObjectURL(blob); } catch (e) { emitError(errCode); return; }
@@ -870,6 +936,9 @@
     if (!a) { stopPreviewAudio(); emitError(errCode); return; }
     previewAudio = a;
     try { a.src = url; } catch (e) {}
+    // v1.5.6: 미리 듣기도 합성은 1.0 배속이라 재생할 때 배속을 적용한다
+    try { a.playbackRate = clampRate(useRate != null ? useRate : 1.0); } catch (e) {}
+    try { a.preservesPitch = true; a.mozPreservesPitch = true; a.webkitPreservesPitch = true; } catch (e) {}
     a.onended = function () { if (previewAudio === a) stopPreviewAudio(); };
     a.onerror = function () {
       if (previewAudio !== a || myGen !== previewGen) return;
@@ -892,9 +961,9 @@
         if (playing && !paused) pause();   // 본문 듣기 중이면 잠시 멈추고 미리 듣기
         stopPreviewAudio();
         var emyGen = previewGen;
-        requestEdgeAudio(PREVIEW_TEXT, evname, er).then(function (blob) {
+        requestEdgeAudio(PREVIEW_TEXT, evname).then(function (blob) {
           if (emyGen !== previewGen) return;
-          playPreviewBlob(blob, emyGen, 'edge-play');
+          playPreviewBlob(blob, emyGen, 'edge-play', er);
         }, function (err) {
           if (emyGen !== previewGen) return;
           emitError(edgeErrorCode(err));
@@ -911,9 +980,9 @@
         if (playing && !paused) pause();   // 본문 듣기 중이면 잠시 멈추고 미리 듣기
         stopPreviewAudio();
         var myGen = previewGen;
-        requestGoogleAudio(PREVIEW_TEXT, vname, r, apiKey).then(function (blob) {
+        requestGoogleAudio(PREVIEW_TEXT, vname, apiKey).then(function (blob) {
           if (myGen !== previewGen) return;
-          playPreviewBlob(blob, myGen, 'google-play');
+          playPreviewBlob(blob, myGen, 'google-play', r);
         }, function (err) {
           if (myGen !== previewGen) return;
           emitError(googleErrorCode(err));
@@ -1029,13 +1098,30 @@
         caps: { neural: GOOGLE_SAFE_CAPS.neural, wavenet: GOOGLE_SAFE_CAPS.wavenet },
         fallback: rec.fallback === true,
         fallbackReason: rec.fallbackReason || '',
-        sessionFallback: googleFallback,
+        sessionFallback: googleSessionFallback,
+        sessionFallbackReason: googleSessionReason || '',
         engine: engine,
         effectiveEngine: effectiveEngine()
       };
     },
+    // v1.5.6: 이번 달 지속 우회(인증·결제·할당량 오류 등)만 해제하고 이번 달 사용 글자 수는 그대로 둔다
+    retryGoogle: function () {
+      clearGoogleSessionFallback();
+      googleFallback = false; googleFallbackReason = ''; fallbackNoticeShown = false;
+      var rec = loadGoogleUsage();
+      rec.fallback = false; rec.fallbackReason = '';
+      saveGoogleUsage(rec);
+      prefetch = { key: '', promise: null };
+      if (handlers.onUsage) { try { handlers.onUsage(); } catch (e) {} }
+      return rec;
+    },
+    // v1.5.6: 마지막으로 끝난 듣기의 재생 절 통계 { played, total, ratio, counted }
+    getLastRun: function () { return lastRun; },
+    READ_MIN_RATIO: READ_MIN_RATIO,
+    SYNTH_RATE: SYNTH_RATE,
     resetGoogleUsage: function () {
       googleFallback = false; googleFallbackReason = ''; fallbackNoticeShown = false; lastUsageMonth = '';
+      clearGoogleSessionFallback();
       var rec;
       try {
         if (root.BStore && typeof root.BStore.googleUsageReset === 'function') rec = root.BStore.googleUsageReset();
