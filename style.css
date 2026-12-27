@@ -1,5 +1,5 @@
 /* ══════════════════════════════════════════════════════════════════
-   신구약 성경읽기 v1.5.3 — style.css
+   신구약 성경읽기 v1.6.0 — style.css
    라이트 / 세피아 / 다크 테마 · 모바일 세로 화면 우선
    ══════════════════════════════════════════════════════════════════ */
 
@@ -383,6 +383,24 @@ body.tts-active .view { padding-bottom: calc(var(--nav-h) + 84px + env(safe-area
 .today-badge { background: var(--accent); color: var(--accent-ink); font-size: 10px; font-weight: 800; padding: 1px 6px; border-radius: 99px; margin-left: 4px; vertical-align: 1px; }
 .plan-range { display: block; font-size: 14px; font-weight: 700; margin: 2px 0; word-break: keep-all; }
 .plan-meta { font-size: 11px; color: var(--muted); }
+
+/* ── 리딩지져스 45주 통독표 (v1.6.0) ─────────────────────────────── */
+.plan-mode-seg { margin-bottom: 12px; }
+.plan-mode-seg button { font-size: 13px; font-weight: 700; }
+.rj-intro { margin-bottom: 4px; padding: 13px 14px; border-left: 4px solid var(--gold); }
+.rj-intro .rj-intro-title { font-size: 13px; font-weight: 800; color: var(--gold); margin-bottom: 4px; }
+.rj-intro .rj-intro-text { font-size: 13px; color: var(--text-2); line-height: 1.55; word-break: keep-all; }
+.rj-week-head {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+  margin: 10px 2px 0; padding: 7px 4px 5px; position: sticky; top: 0; z-index: 2; background: var(--bg);
+}
+.rj-week-head:first-of-type { margin-top: 0; }
+.rj-week-title { font-size: 14px; font-weight: 800; color: var(--accent); word-break: keep-all; }
+.rj-week-done { font-size: 12px; font-weight: 700; color: var(--muted); flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.rj-week-head.all-done .rj-week-done { color: var(--accent); }
+.rj-row .plan-day { font-variant-numeric: tabular-nums; }
+.rj-date { font-weight: 600; color: var(--muted); }
+.rj-row.today .rj-date { color: var(--accent); }
 
 /* ── 검색 ─────────────────────────────────────────────────────────── */
 .search-bar { display: flex; gap: 8px; margin-bottom: 10px; }
