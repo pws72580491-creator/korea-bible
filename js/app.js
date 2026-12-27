@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.5.9 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.6.0 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -6,9 +6,10 @@
   var Store = window.BStore;
   var Parser = window.BParser;
   var Plan = window.BPlan;
+  var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.5.9';
+  var APP_VERSION = '1.6.0';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -81,7 +82,9 @@
     autoScrollNext: false,         // 자동 스크롤: 장 끝 도달 시 다음 장으로
     autoScrollSpeed: 1.0,          // 자동 스크롤 속도 (0.5~3.0x)
     lastPos: { b: 1, c: 1 },
-    planStart: null
+    planStart: null,
+    planMode: '365',               // v1.6.0: '365' (365일 통독표) | 'readingjesus' (리딩지져스 45주)
+    rjStart: null                  // v1.6.0: 리딩지져스 45주 시작일 ('YYYY-MM-DD') — 처음 전환할 때 오늘 날짜로 설정
   };
 
   var settings = loadSettings();
@@ -93,7 +96,8 @@
   var KRV = null;                 // { books:[{id,code,name,abbr,testament,chapters}] }
   var canonicalChapters = [];     // [{b,c}] 1189
   var totals = { ot: 0, nt: 0, all: 0 };
-  var planDays = null;
+  var planDays = null;            // 365일 통독표 (365일차)
+  var rjDays = null;              // v1.6.0: 리딩지져스 45주 통독표 (270일차)
 
   var current = { b: 1, c: 1 };
   var activeView = 'reader';
@@ -140,6 +144,14 @@
   }
   function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  // v1.6.0: 'YYYY-MM-DD' 형식이면서 실제 존재하는 날짜인지 (예 '2026-99-99' 거부)
+  function isValidDateStr(s) {
+    if (typeof s !== 'string') return false;
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    if (!m) return false;
+    var d = new Date(+m[1], +m[2] - 1, +m[3]);
+    return d.getFullYear() === +m[1] && d.getMonth() === +m[2] - 1 && d.getDate() === +m[3];
+  }
   function fmtComma(n) {
     var v = Math.floor(Number(n) || 0);
     return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
@@ -175,6 +187,8 @@
     if (!(out.autoScrollSpeed >= 0.5 && out.autoScrollSpeed <= 3)) out.autoScrollSpeed = 1.0;
     if (!out.lastPos || !(out.lastPos.b >= 1 && out.lastPos.b <= 66)) out.lastPos = { b: 1, c: 1 };
     if (out.translation !== 'custom') out.translation = 'krv';
+    if (out.planMode !== 'readingjesus') out.planMode = '365';
+    if (!isValidDateStr(out.rjStart)) out.rjStart = null;
     return out;
   }
 
@@ -489,6 +503,7 @@
   function updateAppbar() {
     var title;
     if (activeView === 'reader') title = bookName(current.b) + ' ' + current.c + '장';
+    else if (activeView === 'plan') title = planMode() === 'readingjesus' ? '리딩지져스 45주' : '365일 통독표';
     else title = VIEW_TITLES[activeView] || '신구약 성경읽기';
     $('appbar-title').textContent = title;
     $('trans-chip-label').textContent = activeTranslationName();
@@ -1439,24 +1454,70 @@
   }
 
   // ══════════════════════════════════════════════════════════════════
-  // 365일 통독표
+  // 통독표 — 365일 통독표 · 리딩지져스 45주 (v1.6.0)
   // ══════════════════════════════════════════════════════════════════
-  function todayDayNumber() { return Plan.dayNumberFor(settings.planStart); }
+  var WD_KO = ['일', '월', '화', '수', '목', '금', '토'];
 
-  function dayAllRead(day) {
-    var items = planDays[day - 1].items;
+  function planMode() { return settings.planMode === 'readingjesus' ? 'readingjesus' : '365'; }
+  function activeDays() { return planMode() === 'readingjesus' ? rjDays : planDays; }
+  function activeTotalDays() { return planMode() === 'readingjesus' ? RJ.TOTAL_DAYS : Plan.TOTAL_DAYS; }
+  function ensureRjStart() {
+    // 리딩지져스 시작일은 처음 전환할 때 오늘 날짜로 정해지고, 「오늘부터 다시 시작」으로 바꿀 수 있다. (365일 시작일은 건드리지 않음)
+    if (!settings.rjStart) { settings.rjStart = Plan.todayStr(); saveSettings(); }
+  }
+  function todayDayNumber() {
+    // v1.6.0: 리딩지져스 45주는 일요일을 빼고 하루에 1일차씩 (일요일에는 직전 토요일 일차 그대로)
+    if (planMode() === 'readingjesus') return RJ.dayNumberFor(settings.rjStart);
+    return Plan.dayNumberFor(settings.planStart);
+  }
+  function itemsForDay(d) { return activeDays()[d - 1].items; }
+  function dayLabelText(d) {
+    if (planMode() === 'readingjesus' && rjDays && rjDays[d - 1]) {
+      var e = rjDays[d - 1];
+      return e.week + '주 ' + e.dayOfWeek + '일차';
+    }
+    return d + '일차';
+  }
+  function dayAllRead(d) {
+    var items = itemsForDay(d);
     for (var i = 0; i < items.length; i++) if (!isRead(items[i].b, items[i].c)) return false;
     return true;
   }
-  function dayReadCount(day) {
-    var items = planDays[day - 1].items, n = 0;
+  function dayReadCount(d) {
+    var items = itemsForDay(d), n = 0;
     for (var i = 0; i < items.length; i++) if (isRead(items[i].b, items[i].c)) n++;
     return n;
   }
+  function fmtShortDate(d) {
+    return d ? ((d.getMonth() + 1) + '.' + d.getDate() + '(' + WD_KO[d.getDay()] + ')') : '';
+  }
 
   function renderPlan() {
+    var mode = planMode();
+    var isRj = mode === 'readingjesus';
+    // 헤더 · 전환 세그먼트(365일 통독표 / 리딩지져스 45주)
+    if ($('plan-heading')) $('plan-heading').textContent = isRj ? '리딩지져스 45주' : '365일 통독표';
+    if ($('plan-sub')) $('plan-sub').textContent = isRj
+      ? '리딩지져스 45주 성경통독표 — 1권 창세기부터 6권 요한계시록까지, 주 6일(일요일 휴식·보충일)로 45주 동안 1,189장을 읽습니다.'
+      : '창세기부터 요한계시록까지 1,189장을 365일에 고르게 나눈 계획입니다.';
+    var seg = $('plan-mode-tabs');
+    if (seg) {
+      var sbs = seg.querySelectorAll('button[data-mode]');
+      for (var i = 0; i < sbs.length; i++) {
+        var on = sbs[i].dataset.mode === mode;
+        sbs[i].classList.toggle('active', on);
+        sbs[i].setAttribute('aria-selected', on ? 'true' : 'false');
+      }
+    }
+    var view = $('view-plan');
+    if (view) view.setAttribute('aria-label', isRj ? '리딩지져스 45주 통독표' : '365일 통독표');
     $('plan-progress').innerHTML = progressCardHTML('통독 진행률');
-    var n = todayDayNumber();
+    if (isRj) { ensureRjStart(); renderRjPlan(); }
+    else renderPlan365();
+  }
+
+  function renderPlan365() {
+    var n = Plan.dayNumberFor(settings.planStart);
     var box = $('plan-today');
     box.textContent = '';
     if (n >= 1 && n <= Plan.TOTAL_DAYS) {
@@ -1517,8 +1578,173 @@
     list.appendChild(frag);
   }
 
+  // 일요일 휴식·보충일의 '가까운 일차' — 직전(토요일) 일차가 밀렸으면 그 일차, 아니면 다음 일차(월요일)
+  function rjTargetDay(n) {
+    if (n >= 1 && n <= RJ.TOTAL_DAYS && !dayAllRead(n)) return n;
+    if (n + 1 >= 1 && n + 1 <= RJ.TOTAL_DAYS) return n + 1;
+    if (n >= 1 && n <= RJ.TOTAL_DAYS) return n;
+    return n < 1 ? 1 : 0;
+  }
+
+  function renderRjPlan() {
+    var n = RJ.dayNumberFor(settings.rjStart);
+    var now = new Date();
+    var restDay = RJ.isRestDay(now);
+    var inRange = n >= 1 && n <= RJ.TOTAL_DAYS;
+    var box = $('plan-today');
+    box.textContent = '';
+
+    if (inRange && restDay) {
+      // 주일(휴식·보충일) — 오늘의 일차는 직전 토요일 그대로, 가장 가까운 일차를 안내한다
+      box.appendChild(el('div', 'pt-day', '오늘은 주일 휴식·보충일이에요 (놓친 분량을 읽거나 다음 날을 미리 볼 수 있어요)'));
+      var td = rjTargetDay(n);
+      if (td) {
+        var te = rjDays[td - 1];
+        box.appendChild(el('div', 'pt-range', (td === n ? '지난 ' : '다음 ') + te.week + '주 ' + te.dayOfWeek + '일차 · ' + Plan.label(te.items)));
+        box.appendChild(el('div', 'pt-note', te.lesson + ' · ' + te.title + ' · ' + te.items.length + '장 · ' + dayReadCount(td) + '/' + te.items.length + '장 읽음' + (dayAllRead(td) ? ' (완료)' : '')));
+        var rbtns = el('div', 'row-btns');
+        var rgo = el('button', 'primary-btn small', te.week + '주 ' + te.dayOfWeek + '일차 읽기');
+        rgo.type = 'button';
+        rgo.addEventListener('click', function () { openChapter(te.items[0].b, te.items[0].c); });
+        rbtns.appendChild(rgo);
+        var rdone = dayAllRead(td);
+        var rtg = el('button', 'secondary-btn', rdone ? (dayLabelText(td) + ' 읽음 해제') : (dayLabelText(td) + ' 완료 체크'));
+        rtg.type = 'button';
+        rtg.addEventListener('click', function () { toggleDay(td); });
+        rbtns.appendChild(rtg);
+        box.appendChild(rbtns);
+      }
+    } else if (inRange) {
+      var entry = rjDays[n - 1];
+      box.appendChild(el('div', 'pt-day', '오늘은 ' + entry.week + '주 ' + entry.dayOfWeek + '일차 (' + entry.lesson + ' · ' + entry.title + ') · ' + fmtDate(Date.now())));
+      box.appendChild(el('div', 'pt-range', Plan.label(entry.items)));
+      box.appendChild(el('div', 'pt-note', entry.items.length + '장 · ' + dayReadCount(n) + '/' + entry.items.length + '장 읽음'));
+      var btns = el('div', 'row-btns');
+      var go = el('button', 'primary-btn small', '오늘 분량 읽기');
+      go.type = 'button';
+      go.addEventListener('click', function () { openChapter(entry.items[0].b, entry.items[0].c); });
+      btns.appendChild(go);
+      var done = dayAllRead(n);
+      var tg = el('button', 'secondary-btn', done ? '오늘 분량 읽음 해제' : '오늘 분량 완료 체크');
+      tg.type = 'button';
+      tg.addEventListener('click', function () { toggleDay(n); });
+      btns.appendChild(tg);
+      box.appendChild(btns);
+    } else if (n < 1) {
+      var startD = RJ.parseDate(settings.rjStart);
+      var firstD = RJ.firstReadingDate(settings.rjStart);
+      if (startD && startD.getDay() === 0 && Plan.todayStr(startD) === Plan.todayStr(now)) {
+        // 시작일이 오늘(일요일)인 경우
+        box.appendChild(el('div', 'pt-day', '오늘은 일요일(휴식·보충일)입니다'));
+        if (firstD) {
+          box.appendChild(el('div', 'pt-note', '다가오는 월요일(' + Plan.todayStr(firstD) + ')부터 1주 1일차 (' + rjDays[0].lesson + ' · ' + rjDays[0].title + ')가 시작됩니다.'));
+          var fbtns = el('div', 'row-btns');
+          var fgo = el('button', 'primary-btn small', '1주 1일차 미리 읽기');
+          fgo.type = 'button';
+          var fIt = rjDays[0].items;
+          fgo.addEventListener('click', function () { openChapter(fIt[0].b, fIt[0].c); });
+          fbtns.appendChild(fgo);
+          box.appendChild(fbtns);
+        }
+      } else {
+        box.appendChild(el('div', 'pt-day', '리딩지져스 45주 시작 전'));
+        var note = '시작일(' + settings.rjStart + ')부터 1일차가 시작됩니다.';
+        if (startD && startD.getDay() === 0 && firstD) {
+          note = '시작일(' + settings.rjStart + ')은 일요일(휴식·보충일)이라 다가오는 월요일(' + Plan.todayStr(firstD) + ')부터 1일차가 시작됩니다.';
+        }
+        box.appendChild(el('div', 'pt-note', note));
+      }
+    } else {
+      box.appendChild(el('div', 'pt-day', '리딩지져스 45주 완료 기간'));
+      box.appendChild(el('div', 'pt-note', '시작일로부터 45주(270일차)가 지났습니다. 「오늘부터 다시 시작」으로 새 계획을 시작할 수 있습니다.'));
+    }
+
+    var startLabel = '시작일 ' + settings.rjStart;
+    if (inRange) {
+      if (restDay) startLabel += ' · 오늘은 주일 휴식·보충일 (' + n + '/' + RJ.TOTAL_DAYS + '일차까지 진행)';
+      else startLabel += ' · 오늘 ' + n + '일차 (' + rjDays[n - 1].week + '주 ' + rjDays[n - 1].dayOfWeek + '일차 · ' + n + '/' + RJ.TOTAL_DAYS + ')';
+    } else if (n < 1) startLabel += ' · 시작 전';
+    else startLabel += ' · 45주 완료';
+    $('plan-start-label').textContent = startLabel;
+
+    var list = $('plan-list');
+    list.textContent = '';
+    var frag = document.createDocumentFragment();
+
+    // 인트로 안내 카드 (목록 맨 위)
+    var intro = el('div', 'card rj-intro');
+    intro.setAttribute('data-testid', 'rj-intro');
+    intro.appendChild(el('div', 'rj-intro-title', '인트로 · ' + RJ.INTRO.lesson + ' · ' + RJ.INTRO.title));
+    intro.appendChild(el('div', 'rj-intro-text', RJ.INTRO.text));
+    frag.appendChild(intro);
+
+    var cur = (!restDay && inRange) ? n : 0;
+    var lastWeek = 0;
+    for (var d = 1; d <= RJ.TOTAL_DAYS; d++) {
+      var e = rjDays[d - 1];
+      if (e.week !== lastWeek) {
+        lastWeek = e.week;
+        var head = el('div', 'rj-week-head');
+        head.dataset.week = String(e.week);
+        head.setAttribute('data-testid', 'rj-week-head');
+        head.appendChild(el('span', 'rj-week-title', e.week + '주 · ' + e.lesson + ' · ' + e.title));
+        var wDone = 0;
+        for (var k = (e.week - 1) * RJ.DAYS_PER_WEEK + 1; k <= e.week * RJ.DAYS_PER_WEEK; k++) if (dayAllRead(k)) wDone++;
+        if (wDone === RJ.DAYS_PER_WEEK) head.classList.add('all-done');
+        head.appendChild(el('span', 'rj-week-done', wDone + ' / ' + RJ.DAYS_PER_WEEK + '일'));
+        frag.appendChild(head);
+      }
+      var it = e.items;
+      var row = el('div', 'plan-row rj-row');
+      row.dataset.day = String(d);
+      row.dataset.week = String(e.week);
+      row.dataset.wd = String(e.dayOfWeek);
+      if (d === cur) row.classList.add('today');
+      if (dayAllRead(d)) row.classList.add('done');
+      var chk = el('button', 'plan-check');
+      chk.type = 'button';
+      chk.dataset.day = String(d);
+      chk.setAttribute('aria-label', e.week + '주 ' + e.dayOfWeek + '일차 완료 체크');
+      chk.setAttribute('aria-pressed', dayAllRead(d) ? 'true' : 'false');
+      var cbox = el('span', 'box');
+      cbox.appendChild(svgIcon('check'));
+      chk.appendChild(cbox);
+      row.appendChild(chk);
+
+      var body = el('button', 'plan-body');
+      body.type = 'button';
+      body.dataset.day = String(d);
+      var dayLine = el('span', 'plan-day', e.dayOfWeek + '일차');
+      var dd = RJ.dateForDay(settings.rjStart, d);
+      if (dd) dayLine.appendChild(el('span', 'rj-date', ' · ' + fmtShortDate(dd)));
+      if (d === cur) { var badge = el('span', 'today-badge', '오늘'); dayLine.appendChild(badge); }
+      body.appendChild(dayLine);
+      body.appendChild(el('span', 'plan-range', Plan.label(it)));
+      body.appendChild(el('span', 'plan-meta', ' ' + it.length + '장 · ' + dayReadCount(d) + '/' + it.length + '장 읽음'));
+      row.appendChild(body);
+      frag.appendChild(row);
+    }
+    list.appendChild(frag);
+  }
+
+  function setPlanMode(mode) {
+    mode = mode === 'readingjesus' ? 'readingjesus' : '365';
+    if (planMode() === mode) { renderPlan(); return; }
+    settings.planMode = mode;
+    if (mode === 'readingjesus') ensureRjStart();
+    saveSettings();
+    renderPlan();
+    if (activeView === 'plan') updateAppbar();
+    var v = $('view-plan');
+    if (v) v.scrollTop = 0;
+    toast(mode === 'readingjesus'
+      ? '리딩지져스 45주 통독표로 전환했습니다 (주 6일 · 일요일 휴식)'
+      : '365일 통독표로 전환했습니다');
+  }
+
   function toggleDay(d) {
-    var items = planDays[d - 1].items;
+    var items = itemsForDay(d);
+    var lbl = dayLabelText(d);
     var all = dayAllRead(d);
     if (all) {
       // v1.5.6: 통독표 체크를 풀 때 clearRead 로 누적 횟수를 통째로 지우지 않고, 장마다 1회씩만 줄인다 (누적 기록 보존).
@@ -1528,7 +1754,7 @@
         if (Store.getChapterReadCount(items[k].b, items[k].c) > 1) multi++;
       }
       if (multi > 0) {
-        var ok = window.confirm(d + '일차 장 중 ' + multi + '장은 2회 이상 읽은 기록이 있습니다.\n' +
+        var ok = window.confirm(lbl + ' 장 중 ' + multi + '장은 2회 이상 읽은 기록이 있습니다.\n' +
           '읽음 표시를 해제하면 이 날의 장마다 읽은 횟수를 1회씩 줄입니다 (누적 횟수는 지우지 않습니다).\n계속할까요?');
         if (!ok) return;
       }
@@ -1542,10 +1768,10 @@
       var remain = 0;
       items.forEach(function (it) { if (Store.getChapterReadCount(it.b, it.c) > 0) remain++; });
       toast(stillRead
-        ? (d + '일차 읽음 횟수를 1회씩 줄였습니다 (누적 기록이 남아 계속 읽음 상태)')
+        ? (lbl + ' 읽음 횟수를 1회씩 줄였습니다 (누적 기록이 남아 계속 읽음 상태)')
         : (remain > 0
-          ? (d + '일차 읽음 표시를 해제했습니다 · ' + remain + '장은 누적 기록이 남아 읽음 상태')
-          : (d + '일차 읽음 표시를 해제했습니다')));
+          ? (lbl + ' 읽음 표시를 해제했습니다 · ' + remain + '장은 누적 기록이 남아 읽음 상태')
+          : (lbl + ' 읽음 표시를 해제했습니다')));
       return;
     }
     items.forEach(function (it) {
@@ -1554,7 +1780,7 @@
     renderPlan();
     updateGlobalProgress();
     if (activeView === 'reader') updateFooter();
-    toast(d + '일차(' + items.length + '장)를 읽음으로 표시했습니다');
+    toast(lbl + '(' + items.length + '장)를 읽음으로 표시했습니다');
   }
 
   function scrollToPlanDay(d) {
@@ -2344,7 +2570,7 @@
         autoScrollNext: settings.autoScrollNext,
         autoScrollSpeed: settings.autoScrollSpeed
       },
-      plan: { start: settings.planStart },
+      plan: { start: settings.planStart, mode: settings.planMode, rjStart: settings.rjStart },   // v1.6.0: 통독표 모드·리딩지져스 시작일 (기존 start 는 그대로)
       read: Store.cloneReadMap(),   // v1.4.0: { count, years, last } · v1.5.9: days(날짜별 읽은 횟수) 포함 — 읽은 횟수·연도별·날짜별 기록 포함
       marks: marksMap
     };
@@ -2450,8 +2676,11 @@
         if (typeof s.autoScrollNext === 'boolean') settings.autoScrollNext = s.autoScrollNext;
         if (s.autoScrollSpeed >= 0.5 && s.autoScrollSpeed <= 3) settings.autoScrollSpeed = Number(s.autoScrollSpeed);
       }
-      if (data.plan && typeof data.plan.start === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.plan.start)) {
-        settings.planStart = data.plan.start;
+      if (data.plan && typeof data.plan === 'object') {
+        // v1.6.0: 기존 백업(plan.start 만)과 새 백업(plan.mode · plan.rjStart) 모두 호환 — 실제 존재하는 날짜만 반영
+        if (isValidDateStr(data.plan.start)) settings.planStart = data.plan.start;
+        if (data.plan.mode === 'readingjesus' || data.plan.mode === '365') settings.planMode = data.plan.mode;
+        if (isValidDateStr(data.plan.rjStart)) settings.rjStart = data.plan.rjStart;
       }
       saveSettings(); saveMarks();
       TTS.setRate(settings.ttsRate);
@@ -2463,6 +2692,7 @@
       TTS.setEdgeVoice(settings.ttsEdgeVoice);
       applyAppearance();
       syncSettingsUI();
+      updateAppbar();
       // v1.5.8: 다른 화면에서 복원해도 읽기 화면의 형광펜·메모가 갱신되게 한다
       if (activeView !== 'reader') readerDirty = true;
       if (activeView === 'reader') renderReader({ keepScroll: true });
@@ -2644,28 +2874,51 @@
       renderLibrary();
     });
 
-    // 통독표
+    // 통독표 (365일 통독표 · 리딩지져스 45주)
+    $('plan-mode-tabs').addEventListener('click', function (e) {
+      var btn = e.target.closest ? e.target.closest('button[data-mode]') : null;
+      if (btn) setPlanMode(btn.dataset.mode);
+    });
     $('plan-list').addEventListener('click', function (e) {
       var chk = e.target.closest ? e.target.closest('.plan-check') : null;
       if (chk) { toggleDay(parseInt(chk.dataset.day, 10)); return; }
       var body = e.target.closest ? e.target.closest('.plan-body') : null;
       if (body) {
         var d = parseInt(body.dataset.day, 10);
-        var it = planDays[d - 1].items;
+        var it = itemsForDay(d);
         if (it.length) openChapter(it[0].b, it[0].c);
       }
     });
     $('btn-plan-today').addEventListener('click', function () {
+      if (planMode() === 'readingjesus') {
+        var rn = todayDayNumber();
+        if (rn > RJ.TOTAL_DAYS) { toast('45주 통독 기간(270일차)이 지났습니다'); return; }
+        if (rn < 1) { scrollToPlanDay(1); return; }       // 시작 전이거나 시작일이 일요일인 경우 → 1일차로
+        if (RJ.isRestDay(new Date())) {
+          // 일요일 휴식·보충일: 가장 가까운 미완료/직전·다음 일차로 스크롤
+          var target = rjTargetDay(rn);
+          if (target) scrollToPlanDay(target);
+          if (target && target !== rn) toast('가장 가까운 ' + dayLabelText(target) + '(으)로 이동했습니다');
+          return;
+        }
+        scrollToPlanDay(rn);
+        return;
+      }
       var n = todayDayNumber();
       if (n >= 1 && n <= Plan.TOTAL_DAYS) scrollToPlanDay(n);
       else toast('오늘은 통독 기간(1~365일)이 아닙니다');
     });
     $('btn-plan-reset').addEventListener('click', function () {
-      if (!window.confirm('오늘을 1일차로 새 통독 계획을 시작할까요?\n(읽음 기록은 그대로 유지됩니다)')) return;
-      settings.planStart = Plan.todayStr();
+      var isRj = planMode() === 'readingjesus';
+      var msg = isRj
+        ? '오늘을 시작일로 리딩지져스 45주를 새로 시작할까요?\n(일요일은 휴식·보충일이라 오늘이 일요일이면 다가오는 월요일부터 1일차입니다. 읽음 기록은 그대로 유지됩니다)'
+        : '오늘을 1일차로 새 통독 계획을 시작할까요?\n(읽음 기록은 그대로 유지됩니다)';
+      if (!window.confirm(msg)) return;
+      if (isRj) { settings.rjStart = Plan.todayStr(); }
+      else { settings.planStart = Plan.todayStr(); }
       saveSettings();
       renderPlan();
-      toast('오늘부터 1일차로 다시 시작했습니다');
+      toast(isRj ? '오늘부터 리딩지져스 45주를 다시 시작했습니다' : '오늘부터 1일차로 다시 시작했습니다');
       scrollToPlanDay(1);
     });
 
@@ -2865,6 +3118,7 @@
       });
       totals.all = totals.ot + totals.nt;
       planDays = Plan.build(KRV.books);
+      rjDays = RJ.build(KRV.books);   // v1.6.0: 리딩지져스 45주 (270일차)
 
       // 저장된 맞춤 번역본이 있으면 먼저 불러옴
       var ready;
