@@ -8,7 +8,7 @@
              (2) 캐시 키에 번역본(chapterVer) 포함 — 개역한글 ↔ 내 번역본 전환 시 옛 번역본 음성 재사용 방지 (키 형식 'g|<번역본>|책:장:절|목소리' · 'e|<번역본>|책:장:절|목소리')
              (3) Google TTS 자동 전환 구분 — 월 안전 상한('limit')과 인증·결제·할당량 오류(401·402·403·429, 'error')만 이번 달 지속(localStorage 저장),
                  네트워크·5xx 같은 일시적 오류는 이번 듣기에서만 무료 AI 음성으로 우회(저장 안 함)하고 다음 듣기 때 Google 재시도. retryGoogle() 로 지속 우회만 해제(글자 수 유지)
-             (4) 이번 듣기에서 실제 재생을 시작한 절 수(played/total)를 onEnd(stats) 로 전달 — 80% 이상 재생한 경우에만 자동 읽음 +1 (마지막 절만 들은 경우 제외)
+             (4) 이번 듣기에서 실제 재생을 시작한 절 수(played/total)를 onEnd(stats) 로 전달 — 장 전체를 재생해야 자동 읽음 +1 (v1.6.1: 100% 기준으로 상향 · 마지막 절만 들은 경우 제외)
    - v1.5.7: (1) AI 음성 캐시 키(gKey·eKey) 끝에 절 본문 텍스트 해시(textHash, djb2) 추가 — 같은 번역본 id 라도 본문이 바뀌면 옛 캐시 음성을 재사용하지 않음
              (2) 재생 배속을 audio.playbackRate 와 함께 audio.defaultPlaybackRate 에도 설정 — 모바일 브라우저가 재생 시작·로드 때 배속을 1.0 으로 되돌리는 문제 방지
              (3) setApiKey() 로 Google API 키가 바뀌면 인증·결제·할당량 오류('error') 우회와 세션 우회를 자동 해제해 새 키로 다시 시도 — 이번 달 글자 수(chars)와 월 안전 상한('limit') 우회는 유지
@@ -16,7 +16,9 @@
              (2) resume() 에서 미리 듣기(preview) 오디오를 먼저 멈추고(겹침 방지), 일시정지 전 요청의 콜백은 gen++ 로 무시해 같은 절이 두 번 시작되지 않음
    - v1.5.9: 버전 표기 1.5.9 (음성 기능 변경 없음)
    - v1.6.0: 버전 표기 1.6.0 (음성 기능 변경 없음 — 리딩지져스 45주 통독표만 추가)
-   신구약 성경읽기 v1.6.0 */
+   - v1.6.1: 자동 읽음 기준을 100%로 상향 (READ_MIN_RATIO 1.0 · playedCount >= total),
+             이어 듣기로 나눠 들어도 합산하도록 장별 실제 재생 절을 localStorage kb.ttsPlayed.v1 에 누적(BStore.ttsPlayedGet/Add/Clear, 번역본 ver 안전장치)
+   신구약 성경읽기 v1.6.1 */
 (function (root) {
   'use strict';
 
@@ -208,7 +210,7 @@
 
   var PREVIEW_TEXT = '여호와는 나의 목자시니 내게 부족함이 없으리로다';
   var SYNTH_RATE = 1.0;            // v1.5.6: AI 음성 합성은 항상 1.0 배속 — 배속은 재생할 때 audio.playbackRate 로만 적용한다 (이중 적용 금지)
-  var READ_MIN_RATIO = 0.8;        // v1.5.6: 자동 읽음 +1 조건 — 이번 듣기에서 이 장 전체 절의 80% 이상을 실제로 재생했을 때
+  var READ_MIN_RATIO = 1.0;        // v1.6.1: 자동 읽음 +1 조건 — 이 장 전체 절을 모두(이어 듣기 합산 100%) 실제로 재생했을 때 (0.8 → 1.0 상향)
   var chapterBook = 0;             // 현재 읽는 책 번호 (캐시 키용)
   var chapterNo = 0;               // 현재 읽는 장 번호 (캐시 키용)
   var chapterVer = '';             // v1.5.6: 현재 번역본 키 ('krv' | 'c-<id>') — 캐시 키용 (번역본이 다르면 다른 캐시)
@@ -223,16 +225,63 @@
   var previewGen = 0;
 
   // v1.5.6: 이번 듣기(start 한 번)에서 실제 재생을 시작한 절 추적 — onEnd(stats) 로 전달
+  // v1.6.1: 이어 듣기로 나눠 들어도 합산하도록 장별 실제 재생 절을 BStore(kb.ttsPlayed.v1)에 누적한다
   var played = {};
   var playedCount = 0;
   var runTotal = 0;
   var lastRun = null;
+  function validChapterPos() { return chapterBook >= 1 && chapterBook <= 66 && chapterNo >= 1; }
+  function playedStoreReady() {
+    return !!(root.BStore && typeof root.BStore.ttsPlayedGet === 'function' && typeof root.BStore.ttsPlayedAdd === 'function');
+  }
+  function itemVerseNo(i) {
+    var it = items[i];
+    if (it && it.v != null && isFinite(Number(it.v))) return Math.floor(Number(it.v));
+    return i + 1;
+  }
   function markPlayed(i) {
-    if (i >= 0 && i < runTotal && !played[i]) { played[i] = true; playedCount++; }
+    if (!(i >= 0 && i < runTotal) || played[i]) return;
+    played[i] = true; playedCount++;
+    // v1.6.1: 실제 재생을 시작한 절만 장별 누적에 저장 — 중간에 멈추거나 앱을 닫아도 유지된다
+    if (validChapterPos() && playedStoreReady()) {
+      try { root.BStore.ttsPlayedAdd(chapterBook, chapterNo, chapterVer, runTotal, [itemVerseNo(i)]); } catch (e) {}
+    }
+  }
+  function prevPlayedVerses() {
+    var set = {};
+    if (!validChapterPos() || !playedStoreReady()) return set;
+    try {
+      var rec = root.BStore.ttsPlayedGet(chapterBook, chapterNo, chapterVer);
+      if (rec && rec.verses) {
+        for (var k = 0; k < rec.verses.length; k++) {
+          var n = Math.floor(Number(rec.verses[k]));
+          if (n >= 1) set[n] = true;
+        }
+      }
+    } catch (e) {}
+    return set;
   }
   function endRunStats() {
-    var ratio = runTotal > 0 ? playedCount / runTotal : 0;
-    lastRun = { played: playedCount, total: runTotal, ratio: ratio, counted: runTotal > 0 && ratio >= READ_MIN_RATIO };
+    // v1.6.1: 이번 듣기 재생 절 ∪ 같은 장의 이전 듣기 누적 절 — 현재 items 에 실제 있는 절만 세어 판정한다.
+    //          번역본이 바뀌면 BStore.ttsPlayedGet 이 null 을 돌려주므로 옛 번역본 누적은 쓰지 않는다.
+    //          100% 를 채웠을 때만 counted=true (부동소수점 비율 대신 정수 절 수 비교).
+    var prev = prevPlayedVerses();
+    var seen = {}, playedUnion = 0, total = 0;
+    for (var k = 0; k < items.length; k++) {
+      var v = itemVerseNo(k);
+      if (seen[v]) continue;
+      seen[v] = true;
+      total++;
+      if (played[k] || prev[v]) playedUnion++;
+    }
+    var ratio = total > 0 ? playedUnion / total : 0;
+    lastRun = {
+      played: playedUnion,          // 이번 듣기 + 이전 듣기 누적 합산 절 수
+      total: total,
+      ratio: ratio,
+      counted: total > 0 && playedUnion >= total,
+      runPlayed: playedCount        // 이번 듣기에서만 재생한 절 수
+    };
     return lastRun;
   }
 

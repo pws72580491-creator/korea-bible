@@ -1,5 +1,5 @@
-/* 저장소 계층 — 설정·읽음(장별 횟수·연도별 횟수·날짜별 횟수)·표시·이어 듣기 위치·Google TTS 월간 사용량(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
-   신구약 성경읽기 v1.6.0 */
+/* 저장소 계층 — 설정·읽음(장별 횟수·연도별 횟수·날짜별 횟수)·표시·이어 듣기 위치·장별 재생 절 누적·Google TTS 월간 사용량(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
+   신구약 성경읽기 v1.6.1 */
 (function (root) {
   'use strict';
 
@@ -10,6 +10,7 @@
     plan: 'kb.plan.v1',
     customMeta: 'kb.custom.meta.v1',
     ttsResume: 'kb.ttsResume.v1',     // v1.3.1: 소리 듣기 이어 듣기 위치 { book, chapter, verse, ts }
+    ttsPlayed: 'kb.ttsPlayed.v1',     // v1.6.1: 장별 실제 재생한 절 누적 { "1:1": { ver, total, verses: [1,2,…], ts } }
     googleUsage: 'kb_google_tts_usage' // v1.5.3: Google Cloud TTS 월간 글자 수·자동 전환 상태
   };
 
@@ -565,6 +566,106 @@
   }
   function clearTtsResume() { remove(KEYS.ttsResume); }
 
+  // ── 이어 듣기 합산용 — 장별 실제 재생한 절 누적 (v1.6.1) ──────────
+  // localStorage kb.ttsPlayed.v1:
+  //   { "1:1": { ver: "krv", total: 31, verses: [1, 2, 3, …], ts: 1797… }, … }
+  //  - 장 중간에 멈췄다가 이어 들으면 나눠 들은 절을 합쳐 장 전체(100%)를 채웠는지 판정한다.
+  //  - 번역본(ver)이 다르면 절 번호·절 수가 달라질 수 있으므로 이전 누적을 쓰지 않는다(다음 기록 시 새 ver로 교체).
+  //  - 100% 를 채워 자동 읽음 +1 이 완료되면 그 장의 누적을 지운다(다음 회독은 0%부터).
+  var TTS_PLAYED_MAX_CHAPTERS = 200;   // 최근 200개 장까지만 보관
+  function cleanChapterKey(b, c) {
+    return cleanReadKey(String(b == null ? '' : b) + ':' + String(c == null ? '' : c));
+  }
+  function normalizeTtsPlayedMap(raw) {
+    var out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    Object.keys(raw).forEach(function (k) {
+      var ck = cleanReadKey(k);
+      var rec = raw[k];
+      if (!ck || !rec || typeof rec !== 'object') return;
+      var vs = Array.isArray(rec.verses) ? rec.verses : [];
+      var seen = {}, verses = [];
+      for (var i = 0; i < vs.length; i++) {
+        var n = Math.floor(Number(vs[i]));
+        if (n >= 1 && n <= 1000 && !seen[n]) { seen[n] = true; verses.push(n); }
+      }
+      verses.sort(function (x, y) { return x - y; });
+      var total = Math.floor(Number(rec.total));
+      out[ck] = {
+        ver: rec.ver != null ? String(rec.ver) : '',
+        total: (total > 0 && total <= 1000) ? total : 0,
+        verses: verses,
+        ts: normalizeCount(rec.ts)
+      };
+    });
+    return out;
+  }
+  function loadTtsPlayedMap() { return normalizeTtsPlayedMap(load(KEYS.ttsPlayed, {})); }
+  function saveTtsPlayedMap(map) {
+    if (Object.keys(map).length) save(KEYS.ttsPlayed, map);
+    else remove(KEYS.ttsPlayed);
+    return map;
+  }
+  function ttsPlayedGet(b, c, ver) {
+    var key = cleanChapterKey(b, c);
+    if (!key) return null;
+    var rec = loadTtsPlayedMap()[key];
+    if (!rec) return null;
+    var want = ver != null ? String(ver) : '';
+    if (String(rec.ver || '') !== want) return null;   // 다른 번역본 기록은 쓰지 않는다
+    return { ver: rec.ver, total: rec.total, verses: rec.verses.slice(), ts: rec.ts };
+  }
+  function ttsPlayedAdd(b, c, ver, total, verses) {
+    var key = cleanChapterKey(b, c);
+    if (!key) return null;
+    var add;
+    if (Array.isArray(verses)) add = verses;
+    else if (verses != null && isFinite(Number(verses))) add = [verses];
+    else add = [];
+    var want = ver != null ? String(ver) : '';
+    var totalN = Math.floor(Number(total));
+    if (!(totalN > 0 && totalN <= 1000)) totalN = 0;
+    var map = loadTtsPlayedMap();
+    var rec = map[key];
+    var changed = false;
+    if (!rec || String(rec.ver || '') !== want) {
+      // 다른 번역본(또는 처음) → 새 기록으로 시작
+      rec = { ver: want, total: totalN, verses: [], ts: 0 };
+      changed = true;
+    }
+    var seen = {};
+    for (var i = 0; i < rec.verses.length; i++) seen[rec.verses[i]] = true;
+    for (var j = 0; j < add.length; j++) {
+      var n = Math.floor(Number(add[j]));
+      if (n >= 1 && n <= 1000 && !seen[n]) { seen[n] = true; rec.verses.push(n); changed = true; }
+    }
+    rec.verses.sort(function (x, y) { return x - y; });
+    if (totalN && rec.total !== totalN) { rec.total = totalN; changed = true; }
+    rec.ts = Date.now();
+    map[key] = rec;
+    // 최근 TTS_PLAYED_MAX_CHAPTERS 개 장만 유지 (오래된 기록부터 정리)
+    var keys = Object.keys(map);
+    if (keys.length > TTS_PLAYED_MAX_CHAPTERS) {
+      keys.sort(function (x, y) { return (map[x].ts || 0) - (map[y].ts || 0); });
+      var cut = keys.length - TTS_PLAYED_MAX_CHAPTERS;
+      for (var q = 0; q < cut; q++) delete map[keys[q]];
+      changed = true;
+    }
+    if (changed) saveTtsPlayedMap(map);
+    return { ver: rec.ver, total: rec.total, verses: rec.verses.slice(), ts: rec.ts };
+  }
+  function ttsPlayedClear(b, c) {
+    var key = cleanChapterKey(b, c);
+    if (!key) return false;
+    var raw = load(KEYS.ttsPlayed, null);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+    if (!Object.prototype.hasOwnProperty.call(raw, key)) return false;
+    delete raw[key];
+    saveTtsPlayedMap(normalizeTtsPlayedMap(raw));
+    return true;
+  }
+  function ttsPlayedClearAll() { remove(KEYS.ttsPlayed); return true; }
+
   // ── Google Cloud TTS 월간 사용량 · 자동 전환 상태 (v1.5.3) ──────────
   // localStorage kb_google_tts_usage:
   //   { month: 'YYYY-MM', chars: { neural: 0, wavenet: 0 }, fallback: false, fallbackReason: '' }
@@ -645,6 +746,12 @@
     getTtsResume: getTtsResume,
     setTtsResume: setTtsResume,
     clearTtsResume: clearTtsResume,
+    // 이어 듣기 합산용 장별 재생 절 누적 (localStorage kb.ttsPlayed.v1, v1.6.1)
+    TTS_PLAYED_MAX_CHAPTERS: TTS_PLAYED_MAX_CHAPTERS,
+    ttsPlayedGet: ttsPlayedGet,
+    ttsPlayedAdd: ttsPlayedAdd,
+    ttsPlayedClear: ttsPlayedClear,
+    ttsPlayedClearAll: ttsPlayedClearAll,
     // Google Cloud TTS 월간 사용량·자동 전환 상태 (localStorage kb_google_tts_usage, v1.5.3)
     GOOGLE_TTS_CAPS: GOOGLE_TTS_CAPS,
     googleUsageMonth: googleUsageMonth,

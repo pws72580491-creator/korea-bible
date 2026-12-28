@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.6.0 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.6.1 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.6.0';
+  var APP_VERSION = '1.6.1';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -1010,8 +1010,9 @@
         // 현재 장을 끝까지 읽음 → 다음 장 자동 넘김
         // v1.4.0: 마지막 절까지 다 들었을 때(onEnd)만 자동으로 읽음 +1.
         // 중간에 ⏹ 정지·일시정지는 TTS 가 onEnd 를 부르지 않으므로 체크되지 않는다.
-        // v1.5.6: 이번 듣기에서 그 장 전체 절의 80% 이상(TTS READ_MIN_RATIO)을 실제로 재생했을 때만 읽음 +1.
-        //          마지막 절만 들은 경우처럼 일부만 들으면 읽음 횟수를 올리지 않는다 (stats 는 TTS 가 넘겨준다).
+        // v1.6.1: 그 장 전체 절을 100% 실제로 재생했을 때만 읽음 +1 (TTS READ_MIN_RATIO 1.0).
+        //          이어 듣기로 나눠 들은 절도 TTS 가 장별 누적(kb.ttsPlayed.v1)과 합산해 stats.played/total/counted 로 넘긴다.
+        //          마지막 절만 듣거나 일부만 들어 100% 미만이면 읽음 횟수를 올리지 않고 누적 기록은 유지한다 (나중에 빠진 절을 채울 수 있게).
         if (!ttsPos) { updateTtsBar(); return; }
         var from = ttsPos;
         var total = stats && stats.total ? stats.total : 0;
@@ -1020,6 +1021,8 @@
         var newCount = 0, readNote = '';
         if (counted) {
           newCount = Store.incrementRead(from.b, from.c);
+          // v1.6.1: 100% 를 채워 읽음 +1 이 완료되면 그 장의 누적 재생 기록을 비운다 (다음 회독은 0%부터 새로 샌다)
+          if (Store.ttsPlayedClear) Store.ttsPlayedClear(from.b, from.c);
           readNote = '「' + bookName(from.b) + ' ' + from.c + '장」 읽음 (' + newCount + '회)';
         } else {
           readNote = '「' + bookName(from.b) + ' ' + from.c + '장」 ' + playedN + '/' + total + '절만 들어 읽음 횟수는 올리지 않았습니다';
