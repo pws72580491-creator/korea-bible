@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.6.1 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.6.2 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.6.1';
+  var APP_VERSION = '1.6.2';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -913,9 +913,10 @@
       label.textContent = '듣기';
       use.setAttribute('href', '#i-volume');
     }
-    // 상단 바 듣기 버튼도 같은 상태로 맞춘다
+    // 상단 바 듣기 버튼은 v1.6.2에서 제거되어 이제 updateListenButtons는 하단 「듣기」 버튼 상태만 맞춘다
     var top = $('btn-listen-top');
     if (top) {
+      // (호환용 — 해당 요소가 없으면 실행되지 않는다)
       top.classList.toggle('playing', !!active);
       top.classList.toggle('paused', paused);
       var tuse = top.querySelector('use');
@@ -2739,8 +2740,9 @@
       }
       startTtsFromListenButton();
     });
-    // 상단 바 듣기 버튼 — 스크롤하지 않고 바로 현재 장 재생/일시정지
-    $('btn-listen-top').addEventListener('click', function () {
+    // v1.6.2: 왼쪽 아래 「자동 읽기」 플로팅 버튼 — 상단 스피커(제거됨) 대신 현재 장 듣기/이어 듣기를 시작한다
+    var ttsFab = $('tts-fab');
+    if (ttsFab) ttsFab.addEventListener('click', function () {
       if (activeView !== 'reader') {
         showView('reader');
         updateListenButtons();

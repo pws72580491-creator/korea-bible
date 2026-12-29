@@ -18,7 +18,8 @@
    - v1.6.0: 버전 표기 1.6.0 (음성 기능 변경 없음 — 리딩지져스 45주 통독표만 추가)
    - v1.6.1: 자동 읽음 기준을 100%로 상향 (READ_MIN_RATIO 1.0 · playedCount >= total),
              이어 듣기로 나눠 들어도 합산하도록 장별 실제 재생 절을 localStorage kb.ttsPlayed.v1 에 누적(BStore.ttsPlayedGet/Add/Clear, 번역본 ver 안전장치)
-   신구약 성경읽기 v1.6.1 */
+   - v1.6.2: 버전 표기 1.6.2 (음성 기능 변경 없음 — 상단 스피커 대신 왼쪽 아래 「자동 읽기」 플로팅 버튼 #tts-fab)
+   신구약 성경읽기 v1.6.2 */
 (function (root) {
   'use strict';
 
