@@ -114,7 +114,7 @@
     32: ['요나', '욘', 'jonah', 'jon', 'jnh'],
     33: ['미가', '미가서', '미', 'micah', 'mic', 'mi'],
     34: ['나훔', '나', 'nahum', 'nah', 'na', 'nam'],
-    35: ['하박국', '합', 'habakkuk', 'hab', 'hbk', 'hb'],
+    35: ['하박국', '합', 'habakkuk', 'hab', 'hbk'],   // v1.6.9: 'hb' 는 히브리서(58) 별칭 — 하박국은 hab/hbk 만
     36: ['스바냐', '습', 'zephaniah', 'zeph', 'zep', 'zp'],
     37: ['학개', '학', 'haggai', 'hag', 'hg'],
     38: ['스가랴', '슥', '스카랴', 'zechariah', 'zech', 'zec', 'zc'],

@@ -161,8 +161,16 @@
       googleFallback = true;
       googleFallbackReason = rec.fallbackReason || 'limit';
     } else {
-      googleFallback = false;
-      googleFallbackReason = '';
+      // v1.6.9: 저장된 지속 우회 표시가 없어도 이번 달 사용량이 이미 안전 상한에 닿았으면 Google 을 호출할 수 없으므로
+      //         무료 AI 음성으로 자동 전환 중으로 본다 (API 키를 비워도 재생·미리 듣기가 막히지 않게)
+      var fam = googleVoiceFamily(googleVoice);
+      if ((rec.chars[fam] || 0) >= googleCapFor(fam)) {
+        googleFallback = true;
+        googleFallbackReason = 'limit';
+      } else {
+        googleFallback = false;
+        googleFallbackReason = '';
+      }
     }
   }
   function effectiveEngine() {
@@ -1483,7 +1491,8 @@
         return false;
       }
       var eff = effectiveEngine();
-      if (engine === 'google' && !apiKey) {
+      // v1.6.9: 월 안전 상한·오류로 무료 AI 음성(edge)으로 자동 전환 중이면 API 키가 없어도 그대로 재생한다
+      if (engine === 'google' && eff === 'google' && !apiKey) {
         playing = false; paused = false; idx = -1;
         releaseWake();
         emit();
@@ -1654,7 +1663,9 @@
   }
 
   function preview(voiceUriOrName, previewRate) {
-    if (engine === 'edge') {
+    // v1.6.9: 실제 재생 엔진(effectiveEngine) 기준 — Google 자동 전환 중이면 미리 듣기도 무료 AI 음성으로
+    var eff = effectiveEngine();
+    if (eff === 'edge') {
       if (!edgeSupported) return false;
       var evname = isValidEdgeVoice(voiceUriOrName) ? String(voiceUriOrName) : edgeVoice;
       var er = clampRate(previewRate != null ? previewRate : 1.0);
@@ -1674,7 +1685,7 @@
       } catch (e) { return false; }
     }
 
-    if (engine === 'google') {
+    if (eff === 'google') {
       if (!apiKey) return false;
       var vname = (voiceUriOrName && /^ko-KR-/.test(String(voiceUriOrName))) ? String(voiceUriOrName) : googleVoice;
       var r = clampRate(previewRate != null ? previewRate : 1.0);
@@ -1821,8 +1832,8 @@
         chars: { neural: rec.chars.neural, wavenet: rec.chars.wavenet },
         cap: googleCapFor(family),
         caps: { neural: GOOGLE_SAFE_CAPS.neural, wavenet: GOOGLE_SAFE_CAPS.wavenet },
-        fallback: rec.fallback === true,
-        fallbackReason: rec.fallbackReason || '',
+        fallback: googleFallback === true,
+        fallbackReason: googleFallbackReason || '',
         sessionFallback: googleSessionFallback,
         sessionFallbackReason: googleSessionReason || '',
         engine: engine,

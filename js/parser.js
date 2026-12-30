@@ -266,16 +266,30 @@
   // v1.6.7: '책이름 장:절 본문' — 예전 정규식은 책 이름 두 번째 토큰이 숫자(장 번호 첫 자리)를 삼켜
   //         '창 12:3' 을 책 '창 1' + 2:3 으로 읽었다. 이제 줄에서 '장:절' 후보를 왼쪽부터 찾아
   //         그 앞부분만('창' · '요한1서' · '1 사무엘상' · '1 Sam' · 'Song of Solomon') 책 이름으로 해석한다.
-  var RE_HEAD_CHVERSE = /(\d{1,3})\s*[:：]\s*(\d{1,3})/g;
+  // v1.6.9: 절 범위(1:1-3 · 1:1~3)도 한 줄에서 인식하고, 절 번호 뒤 ':' · '-' 같은 구분 기호를 본문에서 떼어 낸다.
+  var RE_HEAD_CHVERSE = /(\d{1,3})\s*[:：]\s*(\d{1,3})(?:\s*[-~–—]\s*(\d{1,3}))?/g;
   // 절 번호 뒤 단위 접미사 '절' — 뒤에 공백·문장부호·끝이 올 때만 접미사로 보고 떼어 낸다 ('절기를…' 의 '절'은 본문)
-  var RE_BOOK_HEAD_TAIL = /^\s*(?:절(?=\s|[.:\-]|$)\s*[:.\-]?)?\s*\.?\s*([\s\S]*)$/;
-  var RE_CHAPTER_VERSE = /^(\d{1,3})\s*[:：]\s*(\d{1,3})(?:\s*절(?=\s|[.:\-]|$)\s*[:.\-]?|\s*\.)?\s*(.+)$/;
-  var RE_BOOK_CH_SENT = /^(.{1,20}?)\s*(\d{1,3})\s*(?:장|편)\s*(?:\([^)]*\))?\s*(\d{1,3})\s*절\s*[:.\-]?\s*(.+)$/;
-  var RE_BOOK_CHAPTER_ONLY = /^(.{1,20}?)\s*(\d{1,3})\s*(?:장|편)\s*(?:\([^)]*\))?\s*$/;
-  var RE_CHAPTER_ONLY = /^(\d{1,3})\s*(?:장|편)\s*$/;
-  var RE_VNUM = /^(?:\[|\()?(\d{1,3})(?:\]|\))?\s*(?:[.:)]|절(?=\s|[.:\-]|$)\s*[:.\-]?)?\s+(.+)$/;
+  var RE_BOOK_HEAD_TAIL = /^\s*(?:절(?=\s|[.:\-–—]|$)\s*[:.\-–—]?)?\s*[.:\-–—)]?\s*([\s\S]*)$/;
+  var RE_CHAPTER_VERSE = /^(\d{1,3})\s*[:：]\s*(\d{1,3})(?:\s*[-~–—]\s*(\d{1,3}))?(?:\s*절(?=\s|[.:\-–—]|$))?\s*[.:\-–—)]?\s*(.+)$/;
+  var RE_BOOK_CH_SENT = /^(.{1,20}?)\s*(?:제\s*)?(\d{1,3})\s*(?:장|편)\s*(?:\([^)]*\))?\s*(\d{1,3})\s*절\s*[:.\-–—]?\s*(.+)$/;
+  var RE_BOOK_CHAPTER_ONLY = /^(.{1,20}?)\s*(?:제\s*)?(\d{1,3})\s*(?:장|편)\s*(?:\([^)]*\))?\s*$/;
+  var RE_CHAPTER_ONLY = /^(?:제\s*)?(\d{1,3})\s*(?:장|편)\s*$/;
+  var RE_VNUM = /^(?:\[|\()?(\d{1,3})(?:\]|\))?(?:\s*[-~–—]\s*(\d{1,3})\s*절)?\s*(?:[.:)]|절(?=\s|[.:\-–—]|$)\s*[:.\-–—]?)?\s+(.+)$/;
 
-  // v1.6.7: '책이름 장:절 본문' 한 줄을 해석한다 → { book, ch, v, text } | null
+  // v1.6.9: 절 범위(1:1-3)의 본문을 범위 안 각 절에 채운다 (너무 긴 오타 범위는 시작 절 하나만)
+  function addVerseRange(builder, book, ch, v, vEnd, text) {
+    var start = parseInt(v, 10), end = vEnd ? parseInt(vEnd, 10) : start;
+    if (!(start >= 1)) return false;
+    if (!(end >= start)) end = start;
+    if (end - start > 50) end = start;
+    var any = false;
+    for (var vv = start; vv <= end; vv++) {
+      if (builder.add(book, ch, vv, text)) any = true;
+    }
+    return any;
+  }
+
+  // v1.6.7: '책이름 장:절 본문' 한 줄을 해석한다 → { book, ch, v, vEnd, text } | null
   function matchBookHead(line) {
     RE_HEAD_CHVERSE.lastIndex = 0;
     var m;
@@ -286,13 +300,21 @@
       if (!id) continue;
       var tail = line.slice(m.index + m[0].length);
       var tm = RE_BOOK_HEAD_TAIL.exec(tail);
-      return { book: id, ch: m[1], v: m[2], text: tm ? tm[1] : tail };
+      return { book: id, ch: m[1], v: m[2], vEnd: m[3] || 0, text: tm ? tm[1] : tail };
     }
     return null;
   }
 
   function cleanHeading(s) {
     return String(s).replace(/^[\s#=\-*\[\]<>■□●○·•「」『』]+/, '').replace(/[\s#=\-*\[\]<>■□●○·•「」『』]+$/, '').trim();
+  }
+
+  // v1.6.9: '[창세기 1장] (개역한글)' 처럼 대괄호 뒤에 괄호 부제가 붙은 장 표제도 정리한다
+  function chapterHeadingLine(line) {
+    var s = String(line).trim();
+    var m = /^[\[【]\s*([^\]】]+?)\s*[\]】]\s*(.*)$/.exec(s);
+    if (m) s = m[1] + (m[2] ? ' ' + m[2] : '');
+    return cleanHeading(s);
   }
 
   // v1.5.8: TXT 에서는 글자 없는 숫자를 책 번호로 보지 않는다 ("12:5", "12장" 이 창세기로 읽히던 문제)
@@ -328,7 +350,7 @@
       // 1) 책이름 장:절 본문  (창세기 1:1 …, 창 12:3 …, 1 사무엘상 1:1 …, 1 Sam 12:3 …, Genesis 1:1 …)
       var bh = matchBookHead(line);
       if (bh) {
-        if (builder.add(bh.book, bh.ch, bh.v, bh.text)) { curBook = bh.book; curCh = parseInt(bh.ch, 10); continue; }
+        if (addVerseRange(builder, bh.book, bh.ch, bh.v, bh.vEnd, bh.text)) { curBook = bh.book; curCh = parseInt(bh.ch, 10); continue; }
       }
       // 2) 책이름 장장 절절 본문 (창세기 1장 1절 태초에 …)
       m = line.match(RE_BOOK_CH_SENT);
@@ -338,27 +360,31 @@
           if (builder.add(id2, m[2], m[3], m[4])) { curBook = id2; curCh = parseInt(m[2], 10); continue; }
         }
       }
-      // 3) 책 + 장 표제 (창세기 1장 / 시편 23편)
-      m = line.match(RE_BOOK_CHAPTER_ONLY);
+      // 3) 장 표제만 (1장 · [1장] · 제1장) — v1.6.9: 대괄호·'제' 접두 허용
+      var chLine = chapterHeadingLine(line);
+      m = chLine.match(RE_CHAPTER_ONLY);
+      if (m && curBook) { curCh = parseInt(m[1], 10); continue; }
+      // 3b) 책 + 장 표제 ([창세기 1장] · 창세기 1장 · 창세기 제1장 / 시편 23편)
+      m = chLine.match(RE_BOOK_CHAPTER_ONLY);
       if (m) {
         var id3 = hasLetter(m[1]) ? (resolveBookLoose(m[1]) || headingBookId(m[1])) : 0;
         if (id3) { curBook = id3; curCh = parseInt(m[2], 10); continue; }
       }
-      // 4) 장:절 본문 (현재 책 문맥 필요) — 1:1 태초에 …
+      // 4) 장:절 본문 (현재 책 문맥 필요) — 1:1 태초에 … · 1:1-3 태초에 …
       m = line.match(RE_CHAPTER_VERSE);
       if (m && curBook) {
-        if (builder.add(curBook, m[1], m[2], m[3])) { curCh = parseInt(m[1], 10); continue; }
+        if (addVerseRange(builder, curBook, m[1], m[2], m[3], m[4])) { curCh = parseInt(m[1], 10); continue; }
       }
       // 5) 책 표제만 (=== 창세기 ===, # 창세기, [창세기], 창세기)
       var hid = headingBookId(line);
       if (hid && line.length <= 24) { curBook = hid; curCh = 0; continue; }
-      // 6) 장 표제만 (1장)
-      m = line.match(RE_CHAPTER_ONLY);
+      // 6) 장 표제만 (1장 · [1장] · 제1장)
+      m = chLine.match(RE_CHAPTER_ONLY);
       if (m && curBook) { curCh = parseInt(m[1], 10); continue; }
-      // 7) 절 번호 + 본문 (현재 책·장 문맥: 1 태초에 … / 1절 태초에 …)
+      // 7) 절 번호 + 본문 (현재 책·장 문맥: 1 태초에 … / 1절 태초에 … / 1-3절 태초에 …)
       m = line.match(RE_VNUM);
       if (m && curBook && curCh) {
-        if (/^\d{1,3}$/.test(m[1]) && builder.add(curBook, curCh, m[1], m[2])) continue;
+        if (/^\d{1,3}$/.test(m[1]) && addVerseRange(builder, curBook, curCh, m[1], m[2], m[3])) continue;
       }
       unrecognized++;
       if (warnings.length < 8) warnings.push('해석하지 못한 줄 ' + (i + 1) + ': ' + line.slice(0, 40));

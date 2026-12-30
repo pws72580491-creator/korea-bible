@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.6.8 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.6.9 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.6.8';
+  var APP_VERSION = '1.6.9';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', sage: '#eef2ec', dark: '#12151b', espresso: '#1e1a16' };
@@ -110,6 +110,9 @@
   var selectedVerse = 0;
   var sheetNoteDirty = false;
   var sheetCtx = { b: 0, c: 0, v: 0 };   // v1.5.6: 절 시트가 열린 장·절 — 듣기 자동 넘김으로 장이 바뀌어도 시트 내용·메모를 보존
+  var overlayBackGuard = false;            // v1.6.9: 오버레이 기록 항목을 직접 되돌릴 때 생기는 popstate 한 번 무시
+  var overlayGuardPushed = false;          // v1.6.9: 최초 진입(앱 기록 항목 1개)에서 오버레이를 위해 쌓은 kbOverlay 항목 사용 중
+  var appHistoryDepth = 0;                 // v1.6.9: 현재 장 뒤에 남아 있는 앱 장 이동 기록 항목 수 (최초 진입 0)
   var readerDirty = false;               // v1.5.6: 읽기 화면 밖에서 번역본이 바뀌면 true → 읽기 화면 복귀 시 다시 그림
 
   var libTestament = 'OT';
@@ -489,6 +492,7 @@
   function showView(name) {
     if (!VIEW_TITLES[name] && name !== 'reader') name = 'reader';
     if (name !== 'reader' && autoScroll.active) stopAutoScroll();
+    var prevView = activeView;
     activeView = name;
     document.body.classList.toggle('reading-view', name === 'reader');
     var views = document.querySelectorAll('.view');
@@ -503,6 +507,15 @@
       // v1.5.6: 다른 탭에서 바꾼 번역본을 읽기 화면에 반영하고, 통독표·목차에서 바꾼 읽음 배지도 맞춘다
       if (readerDirty) { readerDirty = false; renderReader({ keepScroll: true }); }
       else { updateFooter(); updateListenButtons(); updateGlobalProgress(); }
+      // v1.6.9: 다른 탭을 보는 사이 장 자동 넘김이 일어난 뒤 돌아오면 현재 듣는 절을 바로 화면에 맞춘다
+      if (prevView !== 'reader' && settings.ttsAutoScroll && TTS.isPlaying() && ttsPos &&
+          ttsPos.b === current.b && ttsPos.c === current.c) {
+        var tcur = TTS.current();
+        if (tcur && tcur.item) {
+          var tve = document.getElementById('verse-' + current.b + '-' + current.c + '-' + tcur.item.v);
+          if (tve) { tve.classList.add('tts-current'); ttsScrollOnVerse(tve, tcur.index); }
+        }
+      }
     }
     updateAppbar();
   }
@@ -701,7 +714,7 @@
         // v1.6.7: 다른 탭을 보며 자동 넘김(noView)이 일어난 경우에도 주소 해시를 새 장으로 맞춘다 —
         //          새로고침해도 옛 장이 아니라 지금 듣는 장이 열리게 (히스토리는 쌓지 않는다)
         if ((opts.replace || opts.noView) && history.replaceState) history.replaceState({ b: b, c: c }, '', '#' + b + '-' + c);
-        else history.pushState({ b: b, c: c }, '', '#' + b + '-' + c);
+        else { history.pushState({ b: b, c: c }, '', '#' + b + '-' + c); appHistoryDepth++; }
       } catch (e) {}
     }
   }
@@ -842,6 +855,7 @@
     sheetNoteDirty = restored;
     updateSheetUI();
     $('verse-sheet').hidden = false;
+    pushOverlayHistory();
   }
 
   function updateSheetUI() {
@@ -885,6 +899,7 @@
     for (var i = 0; i < all.length; i++) all[i].classList.remove('selected');
     selectedVerse = 0;
     sheetCtx = { b: 0, c: 0, v: 0 };
+    releaseOverlayHistory();
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -893,11 +908,14 @@
   function startTtsForChapter(startVerse, ttsOpts) {
     ttsOpts = ttsOpts || {};
     if (settings.ttsEngine === 'google') {
-      if (!String(settings.ttsApiKey || '').trim()) {
+      // v1.6.9: 월 안전 상한·오류로 이미 무료 AI 음성(edge)으로 자동 전환 중이면 API 키가 없어도 재생을 막지 않는다
+      var effEngine = (TTS.getGoogleUsage ? TTS.getGoogleUsage().effectiveEngine : 'google');
+      if (effEngine === 'google' && !String(settings.ttsApiKey || '').trim()) {
         toast('Google Cloud API 키를 먼저 입력해 주세요 (설정 → 소리 내어 읽기)', 3200);
         return false;
       }
-      if (!TTS.isGoogleSupported()) { toast('이 브라우저에서는 Google AI 음성 재생을 지원하지 않습니다.'); return false; }
+      if (effEngine === 'google' && !TTS.isGoogleSupported()) { toast('이 브라우저에서는 Google AI 음성 재생을 지원하지 않습니다.'); return false; }
+      if (effEngine === 'edge' && !TTS.isEdgeSupported()) { toast('이 브라우저에서는 무료 AI 음성 재생을 지원하지 않습니다.'); return false; }
     } else if (settings.ttsEngine === 'edge') {
       // 무료 AI 음성 — 카드·API 키 없이 바로 재생 (인터넷 연결만 필요)
       if (!TTS.isEdgeSupported()) { toast('이 브라우저에서는 무료 AI 음성 재생을 지원하지 않습니다.'); return false; }
@@ -2446,8 +2464,9 @@
       list.appendChild(it);
     });
     $('trans-modal').hidden = false;
+    pushOverlayHistory();
   }
-  function closeTransModal() { $('trans-modal').hidden = true; }
+  function closeTransModal() { $('trans-modal').hidden = true; releaseOverlayHistory(); }
 
   function readFileText(file) {
     return new Promise(function (resolve, reject) {
@@ -2857,13 +2876,20 @@
   }
 
   function previewGoogleVoice() {
-    if (!TTS.isGoogleSupported()) { toast('이 브라우저에서는 Google AI 음성 재생을 지원하지 않습니다.'); return; }
-    if (!String(settings.ttsApiKey || '').trim()) { toast('Google Cloud API 키를 먼저 입력해 주세요'); return; }
+    // v1.6.9: 월 안전 상한·오류로 무료 AI 음성 자동 전환 중이면 API 키가 없어도 미리 듣기(무료 AI 음성)를 허용
+    var eff = (TTS.getGoogleUsage ? TTS.getGoogleUsage().effectiveEngine : 'google');
+    if (eff === 'google') {
+      if (!TTS.isGoogleSupported()) { toast('이 브라우저에서는 Google AI 음성 재생을 지원하지 않습니다.'); return; }
+      if (!String(settings.ttsApiKey || '').trim()) { toast('Google Cloud API 키를 먼저 입력해 주세요'); return; }
+    } else if (eff === 'edge' && !TTS.isEdgeSupported()) {
+      toast('이 브라우저에서는 무료 AI 음성 재생을 지원하지 않습니다.'); return;
+    }
     var sel = $('st-google-voice');
     var name = sel && sel.value ? sel.value : settings.ttsGoogleVoice;
     if (!isValidGoogleVoice(name)) name = GOOGLE_DEFAULT_VOICE;
     TTS.setGoogleVoice(name);
     if (!TTS.preview(name, settings.ttsRate)) { toast('미리 듣기를 재생하지 못했습니다'); return; }
+    if (eff === 'edge') { toast('미리 듣기 · 무료 AI 음성 (Google 자동 전환 중)'); return; }
     var cur = (TTS.GOOGLE_VOICES || []).filter(function (v) { return v.name === name; })[0];
     toast('미리 듣기 · ' + (cur ? cur.name : name));
   }
@@ -2940,8 +2966,9 @@
     $('settings-modal').hidden = false;
     var sheet = $('settings-modal').querySelector('.sheet');
     if (sheet) sheet.scrollTop = 0;
+    pushOverlayHistory();
   }
-  function closeSettings() { $('settings-modal').hidden = true; }
+  function closeSettings() { $('settings-modal').hidden = true; releaseOverlayHistory(); }
 
   // 읽기 화면 아래 「글꼴」 빠른 선택 시트 (v1.5.0)
   function openFontSheet() {
@@ -2949,8 +2976,40 @@
     $('font-modal').hidden = false;
     var sheet = $('font-modal').querySelector('.sheet');
     if (sheet) sheet.scrollTop = 0;
+    pushOverlayHistory();
   }
-  function closeFontSheet() { $('font-modal').hidden = true; }
+  function closeFontSheet() { $('font-modal').hidden = true; releaseOverlayHistory(); }
+
+  // v1.6.9: 오버레이를 열 때 같은 주소의 히스토리 항목(kbOverlay)을 하나 쌓는다 —
+  //   앱을 처음 열어 히스토리가 한 항목뿐이어도 Android 뒤로 가기가 앱을 벗어나지 않고 오버레이를 닫는다.
+  function anyOverlayOpen() {
+    var ids = ['settings-modal', 'trans-modal', 'font-modal', 'verse-sheet'];
+    for (var i = 0; i < ids.length; i++) {
+      var ov = $(ids[i]);
+      if (ov && !ov.hidden) return true;
+    }
+    return false;
+  }
+  function pushOverlayHistory() {
+    try {
+      if (!window.history || !history.pushState) return;
+      if (history.state && history.state.kbOverlay) return;
+      // v1.6.9: 뒤에 앱 장 이동 기록 항목이 있으면 기존 뒤로 가기 방식(그 항목을 pop)으로 오버레이를 닫는다
+      if (appHistoryDepth > 0) return;
+      history.pushState({ b: current.b, c: current.c, kbOverlay: true }, '', '#' + current.b + '-' + current.c);
+      overlayGuardPushed = true;
+    } catch (e) {}
+  }
+  function releaseOverlayHistory() {
+    if (anyOverlayOpen()) return;
+    if (!overlayGuardPushed) return;
+    overlayGuardPushed = false;
+    try {
+      if (!window.history || !history.back || !history.state || !history.state.kbOverlay) return;
+      overlayBackGuard = true;
+      history.back();
+    } catch (e) { overlayBackGuard = false; }
+  }
 
   // v1.6.7: Android 뒤로 가기(popstate) — 열려 있는 시트·모달이 있으면 장을 바꾸지 않고 그것만 닫는다.
   //   가장 위(나중에 열린) 오버레이부터 닫는다. 열린 오버레이가 없을 때는 기존처럼 장을 이동한다.
@@ -2992,7 +3051,9 @@
       },
       plan: { start: settings.planStart, mode: settings.planMode, rjStart: settings.rjStart, resetAt: settings.planResetAt, rjResetAt: settings.rjResetAt },   // v1.6.0: 통독표 모드·리딩지져스 시작일 · v1.6.7: 다시 시작 기준 시각 (기존 start 는 그대로)
       read: Store.cloneReadMap(),   // v1.4.0: { count, years, last } · v1.5.9: days(날짜별 읽은 횟수) 포함 — 읽은 횟수·연도별·날짜별 기록 포함
-      marks: marksMap
+      marks: marksMap,
+      // v1.6.9: 통독표 수동 체크/해제 표시(kb.planChecks.v1) — 「오늘부터 다시 시작」 뒤 수동 체크한 날짜가 복원 후에도 유지되게
+      planChecks: { plan: Object.assign({}, planChecks.plan), rj: Object.assign({}, planChecks.rj) }
     };
     var blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     var d = new Date();
@@ -3016,6 +3077,28 @@
       }
       var inRead = (data.read && typeof data.read === 'object') ? data.read : {};
       var inMarks = (data.marks && typeof data.marks === 'object') ? data.marks : {};
+      // v1.6.9: 통독표 수동 체크 표시 — 있으면 같은 규칙으로 검증해 반영, 예전 백업에는 없어도 정상 동작
+      var inPlanChecksRaw = (data.planChecks && typeof data.planChecks === 'object' && !Array.isArray(data.planChecks)) ? data.planChecks : null;
+      var inPlanChecks = null;
+      if (inPlanChecksRaw) {
+        inPlanChecks = { plan: null, rj: null };
+        ['plan', 'rj'].forEach(function (p) {
+          var src = inPlanChecksRaw[p];
+          if (!src || typeof src !== 'object' || Array.isArray(src)) return;
+          var clean = {};
+          Object.keys(src).forEach(function (k) {
+            if (!/^\d{1,2}:\d{1,3}$/.test(k)) return;
+            var parts = k.split(':'), b = +parts[0], c = +parts[1];
+            if (!(b >= 1 && b <= 66 && c >= 1 && c <= canonicalCount(b))) return;
+            var ent = src[k];
+            if (!ent || typeof ent !== 'object') return;
+            var t = Number(ent.t);
+            if (!(t > 0 && isFinite(t))) return;
+            clean[k] = { v: ent.v === true, t: Math.floor(t) };
+          });
+          inPlanChecks[p] = clean;
+        });
+      }
       var readN = 0, markN = 0;
       Object.keys(inRead).forEach(function (k) {
         if (!/^\d{1,2}:\d{1,3}$/.test(k)) return;
@@ -3096,14 +3179,35 @@
         if (typeof s.autoScrollNext === 'boolean') settings.autoScrollNext = s.autoScrollNext;
         if (s.autoScrollSpeed >= 0.5 && s.autoScrollSpeed <= 3) settings.autoScrollSpeed = Number(s.autoScrollSpeed);
       }
+      var planResetFromBackup = { plan: false, rj: false };
       if (data.plan && typeof data.plan === 'object') {
         // v1.6.0: 기존 백업(plan.start 만)과 새 백업(plan.mode · plan.rjStart) 모두 호환 — 실제 존재하는 날짜만 반영
         if (isValidDateStr(data.plan.start)) settings.planStart = data.plan.start;
         if (data.plan.mode === 'readingjesus' || data.plan.mode === '365') settings.planMode = data.plan.mode;
         if (isValidDateStr(data.plan.rjStart)) settings.rjStart = data.plan.rjStart;
-        // v1.6.7: 다시 시작 기준 시각(선택) — 양수 ms 만 반영, 없거나 잘못된 백업은 기존 값 유지 · 기준 시각을 새로 받으면 그 계획의 수동 체크 표시는 비운다
-        if (typeof data.plan.resetAt === 'number' && isFinite(data.plan.resetAt) && data.plan.resetAt > 0) { settings.planResetAt = data.plan.resetAt; planChecks.plan = {}; }
-        if (typeof data.plan.rjResetAt === 'number' && isFinite(data.plan.rjResetAt) && data.plan.rjResetAt > 0) { settings.rjResetAt = data.plan.rjResetAt; planChecks.rj = {}; }
+        // v1.6.7: 다시 시작 기준 시각(선택) — 양수 ms 만 반영, 없거나 잘못된 백업은 기존 값 유지
+        // v1.6.9: 새 백업에 planChecks 가 있으면 그 표시를 살리고, 예전 백업처럼 planChecks 가 없을 때만 그 계획의 수동 표시를 비운다
+        if (typeof data.plan.resetAt === 'number' && isFinite(data.plan.resetAt) && data.plan.resetAt > 0) {
+          settings.planResetAt = data.plan.resetAt;
+          planResetFromBackup.plan = true;
+          if (!inPlanChecks || !inPlanChecks.plan) planChecks.plan = {};
+        }
+        if (typeof data.plan.rjResetAt === 'number' && isFinite(data.plan.rjResetAt) && data.plan.rjResetAt > 0) {
+          settings.rjResetAt = data.plan.rjResetAt;
+          planResetFromBackup.rj = true;
+          if (!inPlanChecks || !inPlanChecks.rj) planChecks.rj = {};
+        }
+      }
+      if (inPlanChecks) {
+        ['plan', 'rj'].forEach(function (p) {
+          if (!inPlanChecks[p]) return;
+          if (planResetFromBackup[p]) { planChecks[p] = inPlanChecks[p]; return; }
+          // 다시 시작 기준 시각이 없는 백업이면 기존 표시를 유지한 채 최신 시각 항목으로 합친다
+          Object.keys(inPlanChecks[p]).forEach(function (k) {
+            var ent = inPlanChecks[p][k], cur = planChecks[p][k];
+            if (!cur || ent.t >= cur.t) planChecks[p][k] = ent;
+          });
+        });
       }
       saveSettings(); saveMarks(); savePlanChecks();
       TTS.setRate(settings.ttsRate);
@@ -3528,14 +3632,32 @@
     // 브라우저 뒤로/앞으로 (장 이동)
     window.addEventListener('popstate', function (ev) {
       if (!KRV) return;
+      // v1.6.9: 오버레이를 닫으며 그 기록 항목을 직접 되돌린 경우(popstate 한 번)는 아무것도 하지 않는다
+      if (overlayBackGuard) {
+        overlayBackGuard = false;
+        if (anyOverlayOpen()) { overlayGuardPushed = false; pushOverlayHistory(); }   // 그 사이 다른 오버레이가 열렸으면 다시 지켜 준다
+        return;
+      }
       // v1.6.7: 시트·설정·글꼴·번역본 오버레이가 열려 있으면 뒤로 가기는 먼저 그 오버레이만 닫는다 (뒤의 장이 바뀌지 않게).
       //          방금 pop 으로 되돌아간 히스토리 항목을 지금 장으로 다시 push 해 두어 다음 뒤로 가기는 정상 동작한다.
+      // v1.6.9: 최초 진입에서 kbOverlay 보호 항목을 쌓아 두었다면, 그 뒤로 가기는 오버레이만 닫고 보호 항목을 다시 쌓지 않는다
+      //         (앱 기록이 하나뿐인 기준 상태로 돌아가 다음 뒤로 가기는 정상적으로 앱을 벗어난다). 여러 겹이면 남은 오버레이를 위해 다시 쌓는다.
       if (closeTopOverlay()) {
+        var hadGuard = overlayGuardPushed;
+        overlayGuardPushed = false;
         try {
-          if (window.history && history.pushState) history.pushState({ b: current.b, c: current.c }, '', '#' + current.b + '-' + current.c);
+          if (window.history && history.pushState) {
+            if (anyOverlayOpen()) {
+              history.pushState({ b: current.b, c: current.c, kbOverlay: true }, '', '#' + current.b + '-' + current.c);
+              overlayGuardPushed = true;
+            } else if (!hadGuard) {
+              history.pushState({ b: current.b, c: current.c }, '', '#' + current.b + '-' + current.c);
+            }
+          }
         } catch (e) {}
         return;
       }
+      appHistoryDepth = Math.max(0, appHistoryDepth - 1);
       var st = ev.state;
       var b = st && st.b, c = st && st.c;
       if (!b) {
@@ -3631,6 +3753,7 @@
         updateGlobalProgress();
         // v1.5.6: 첫 화면도 history 상태({ b, c })로 replaceState 해 둔다 —
         //          다음 장으로 간 뒤 브라우저/안드로이드 뒤로가기를 누르면 popstate 가 첫 장 상태를 받아 돌아올 수 있다
+        appHistoryDepth = 0;
         try {
           if (window.history && history.replaceState) history.replaceState({ b: current.b, c: current.c }, '', '#' + current.b + '-' + current.c);
         } catch (e) {}
