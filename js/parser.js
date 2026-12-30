@@ -1,5 +1,7 @@
 /* 내 성경 파일 파서 — JSON / JSONL / 일반 TXT(창1:1 …, 창세기 1:1 …, 1:1 … 등) → 통일 구조
  * 결과: { ok, name, books:[{id,name,testament,chapters:[[절 본문 …]]}], stats:{books,chapters,verses}, warnings:[] }
+ * v1.6.7: TXT 책이름+장:절 파싱에서 책 이름 토큰이 장 번호의 앞자리를 삼키던 문제(창 12:3 → 창세기 2:3)를 고치고,
+ *         절 번호 뒤 '절'은 단위 접미사일 때만(공백·문장부호·끝) 떼어 내 본문 "절기를…"의 첫 글자를 보존한다.
  */
 (function (root) {
   'use strict';
@@ -261,12 +263,33 @@
   }
 
   // ── TXT 파서 ────────────────────────────────────────────────────────
-  var RE_BOOK_HEAD = /^([0-9A-Za-z가-힣]{1,16}(?:\s[0-9A-Za-z가-힣]{1,16})?)\s*\.?\s*(\d{1,3})\s*[:：]\s*(\d{1,3})\s*[절.]?\s*(.*)$/;
-  var RE_CHAPTER_VERSE = /^(\d{1,3})\s*[:：]\s*(\d{1,3})\s*[절.]?\s*(.+)$/;
+  // v1.6.7: '책이름 장:절 본문' — 예전 정규식은 책 이름 두 번째 토큰이 숫자(장 번호 첫 자리)를 삼켜
+  //         '창 12:3' 을 책 '창 1' + 2:3 으로 읽었다. 이제 줄에서 '장:절' 후보를 왼쪽부터 찾아
+  //         그 앞부분만('창' · '요한1서' · '1 사무엘상' · '1 Sam' · 'Song of Solomon') 책 이름으로 해석한다.
+  var RE_HEAD_CHVERSE = /(\d{1,3})\s*[:：]\s*(\d{1,3})/g;
+  // 절 번호 뒤 단위 접미사 '절' — 뒤에 공백·문장부호·끝이 올 때만 접미사로 보고 떼어 낸다 ('절기를…' 의 '절'은 본문)
+  var RE_BOOK_HEAD_TAIL = /^\s*(?:절(?=\s|[.:\-]|$)\s*[:.\-]?)?\s*\.?\s*([\s\S]*)$/;
+  var RE_CHAPTER_VERSE = /^(\d{1,3})\s*[:：]\s*(\d{1,3})(?:\s*절(?=\s|[.:\-]|$)\s*[:.\-]?|\s*\.)?\s*(.+)$/;
   var RE_BOOK_CH_SENT = /^(.{1,20}?)\s*(\d{1,3})\s*(?:장|편)\s*(?:\([^)]*\))?\s*(\d{1,3})\s*절\s*[:.\-]?\s*(.+)$/;
   var RE_BOOK_CHAPTER_ONLY = /^(.{1,20}?)\s*(\d{1,3})\s*(?:장|편)\s*(?:\([^)]*\))?\s*$/;
   var RE_CHAPTER_ONLY = /^(\d{1,3})\s*(?:장|편)\s*$/;
-  var RE_VNUM = /^(?:\[|\()?(\d{1,3})(?:\]|\))?\s*[절.:)]?\s+(.+)$/;
+  var RE_VNUM = /^(?:\[|\()?(\d{1,3})(?:\]|\))?\s*(?:[.:)]|절(?=\s|[.:\-]|$)\s*[:.\-]?)?\s+(.+)$/;
+
+  // v1.6.7: '책이름 장:절 본문' 한 줄을 해석한다 → { book, ch, v, text } | null
+  function matchBookHead(line) {
+    RE_HEAD_CHVERSE.lastIndex = 0;
+    var m;
+    while ((m = RE_HEAD_CHVERSE.exec(line)) !== null) {
+      var prefix = line.slice(0, m.index).replace(/[\s.]+$/, '').trim();
+      if (!prefix || prefix.length > 30 || !hasLetter(prefix)) continue;
+      var id = resolveBookLoose(prefix);
+      if (!id) continue;
+      var tail = line.slice(m.index + m[0].length);
+      var tm = RE_BOOK_HEAD_TAIL.exec(tail);
+      return { book: id, ch: m[1], v: m[2], text: tm ? tm[1] : tail };
+    }
+    return null;
+  }
 
   function cleanHeading(s) {
     return String(s).replace(/^[\s#=\-*\[\]<>■□●○·•「」『』]+/, '').replace(/[\s#=\-*\[\]<>■□●○·•「」『』]+$/, '').trim();
@@ -302,13 +325,10 @@
       if (/^(성경전서|개역한글|개역개정|개역개정판|저작권|copyright|ⓒ|©|대한성서공회)/i.test(line)) { skippedMeta++; continue; }
 
       var m;
-      // 1) 책이름 장:절 본문  (창세기 1:1 …, 창 1:1 …, 1 사무엘상 1:1 …, Genesis 1:1 …)
-      m = line.match(RE_BOOK_HEAD);
-      if (m) {
-        var id = hasLetter(m[1]) ? resolveBookLoose(m[1]) : 0;
-        if (id) {
-          if (builder.add(id, m[2], m[3], m[4])) { curBook = id; curCh = parseInt(m[2], 10); continue; }
-        }
+      // 1) 책이름 장:절 본문  (창세기 1:1 …, 창 12:3 …, 1 사무엘상 1:1 …, 1 Sam 12:3 …, Genesis 1:1 …)
+      var bh = matchBookHead(line);
+      if (bh) {
+        if (builder.add(bh.book, bh.ch, bh.v, bh.text)) { curBook = bh.book; curCh = parseInt(bh.ch, 10); continue; }
       }
       // 2) 책이름 장장 절절 본문 (창세기 1장 1절 태초에 …)
       m = line.match(RE_BOOK_CH_SENT);

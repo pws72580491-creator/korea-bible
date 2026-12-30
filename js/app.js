@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.6.6 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.6.7 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.6.6';
+  var APP_VERSION = '1.6.7';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -84,7 +84,11 @@
     lastPos: { b: 1, c: 1 },
     planStart: null,
     planMode: '365',               // v1.6.0: '365' (365일 통독표) | 'readingjesus' (리딩지져스 45주)
-    rjStart: null                  // v1.6.0: 리딩지져스 45주 시작일 ('YYYY-MM-DD') — 처음 전환할 때 오늘 날짜로 설정
+    rjStart: null,                 // v1.6.0: 리딩지져스 45주 시작일 ('YYYY-MM-DD') — 처음 전환할 때 오늘 날짜로 설정
+    // v1.6.7: 「오늘부터 다시 시작」을 누른 시각(ms) — 이 시각 이후에 읽은 장(last >= 기준 시각)만 그 계획의 완료로 체크한다.
+    //          비어 있으면(기존 사용자·업그레이드) 기존대로 읽은 적이 있는 장(count >= 1)을 완료로 본다.
+    planResetAt: null,             // 365일 통독표 다시 시작 기준 시각 (ms)
+    rjResetAt: null                // 리딩지져스 45주 다시 시작 기준 시각 (ms)
   };
 
   var settings = loadSettings();
@@ -190,6 +194,8 @@
     if (out.translation !== 'custom') out.translation = 'krv';
     if (out.planMode !== 'readingjesus') out.planMode = '365';
     if (!isValidDateStr(out.rjStart)) out.rjStart = null;
+    if (!(typeof out.planResetAt === 'number' && isFinite(out.planResetAt) && out.planResetAt > 0)) out.planResetAt = null;
+    if (!(typeof out.rjResetAt === 'number' && isFinite(out.rjResetAt) && out.rjResetAt > 0)) out.rjResetAt = null;
     return out;
   }
 
@@ -689,10 +695,12 @@
     } else if (activeView !== 'reader') showView('reader');
     else updateAppbar();
     renderReader(opts);
-    if (opts.push !== false && !opts.noView) {
+    if (opts.push !== false) {
       try {
         // v1.6.3: 자동 장 넘김(replace:true)은 히스토리를 새로 쌓지 않고 현재 항목의 주소만 바꾼다
-        if (opts.replace && history.replaceState) history.replaceState({ b: b, c: c }, '', '#' + b + '-' + c);
+        // v1.6.7: 다른 탭을 보며 자동 넘김(noView)이 일어난 경우에도 주소 해시를 새 장으로 맞춘다 —
+        //          새로고침해도 옛 장이 아니라 지금 듣는 장이 열리게 (히스토리는 쌓지 않는다)
+        if ((opts.replace || opts.noView) && history.replaceState) history.replaceState({ b: b, c: c }, '', '#' + b + '-' + c);
         else history.pushState({ b: b, c: c }, '', '#' + b + '-' + c);
       } catch (e) {}
     }
@@ -751,6 +759,62 @@
     delete marksMap[vkey(b, c, v)];
     saveMarks();
     refreshVerseEl(b, c, v);
+    memoDraftClear(b, c, v);   // v1.6.7: 표시를 지우면 임시 초안도 함께 지운다
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // v1.6.7: 묵상 메모 초안 — 저장하거나 시트를 닫기 전에 앱이 종료돼도 입력 중인 메모를 잃지 않는다
+  //   localStorage kb.memoDraft.v1: { 'b:c:v': { text, ts } } — 절마다 하나.
+  //   입력이 멈추면 300ms 뒤 저장하고, 메모를 저장하거나 본래 내용으로 되돌리면 지운다.
+  // ══════════════════════════════════════════════════════════════════
+  var MEMO_DRAFT_KEY = 'kb.memoDraft.v1';
+  var MEMO_DRAFT_DEBOUNCE_MS = 300;
+  var memoDraftTimer = 0;
+  var memoDraftMap = loadMemoDrafts();
+
+  function loadMemoDrafts() {
+    var raw = Store.load(MEMO_DRAFT_KEY, {});
+    var out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    Object.keys(raw).forEach(function (k) {
+      if (!/^\d{1,2}:\d{1,3}:\d{1,3}$/.test(k)) return;
+      var v = raw[k];
+      if (!v || typeof v !== 'object' || typeof v.text !== 'string') return;
+      out[k] = { text: v.text.slice(0, 5000), ts: Number(v.ts) || 0 };
+    });
+    return out;
+  }
+  function saveMemoDrafts() {
+    if (Object.keys(memoDraftMap).length) Store.save(MEMO_DRAFT_KEY, memoDraftMap);
+    else Store.remove(MEMO_DRAFT_KEY);
+  }
+  function memoDraftGet(b, c, v) {
+    var d = memoDraftMap[vkey(b, c, v)];
+    return (d && typeof d.text === 'string') ? d.text : null;
+  }
+  function memoDraftSet(b, c, v, text) {
+    var k = vkey(b, c, v);
+    var t = String(text == null ? '' : text).slice(0, 5000);
+    var exist = (getMark(b, c, v) || {}).note || '';
+    if (t === exist) {
+      if (memoDraftMap[k]) { delete memoDraftMap[k]; saveMemoDrafts(); }
+      return;
+    }
+    memoDraftMap[k] = { text: t, ts: Date.now() };
+    saveMemoDrafts();
+  }
+  function memoDraftClear(b, c, v) {
+    var k = vkey(b, c, v);
+    if (memoDraftMap[k]) { delete memoDraftMap[k]; saveMemoDrafts(); }
+  }
+  // 앱이 백그라운드로 가거나 닫히기 직전 — 디바운스 중인 초안을 바로 저장한다
+  function memoDraftFlush() {
+    if (!memoDraftTimer) return;
+    clearTimeout(memoDraftTimer);
+    memoDraftTimer = 0;
+    var ctx = sheetCtx;
+    var ta = $('vs-note');
+    if (ctx && ctx.b && ctx.c && ctx.v && ta && !$('verse-sheet').hidden) memoDraftSet(ctx.b, ctx.c, ctx.v, ta.value);
   }
 
   function openVerseSheet(v) {
@@ -769,9 +833,13 @@
     $('vs-ref').textContent = shortRef(b, c, v);
     $('vs-trans').textContent = activeTranslationName();
     $('vs-preview').textContent = text;
-    $('vs-note').value = (getMark(b, c, v) || {}).note || '';
-    $('vs-note-status').textContent = '';
-    sheetNoteDirty = false;
+    var savedNote = (getMark(b, c, v) || {}).note || '';
+    var draft = memoDraftGet(b, c, v);
+    // v1.6.7: 저장 전에 남긴 초안이 있으면 그 내용을 되살린다 (임시 저장된 변경임을 표시)
+    var restored = draft != null && draft !== savedNote;
+    $('vs-note').value = restored ? draft : savedNote;
+    $('vs-note-status').textContent = restored ? '임시 저장된 초안 · 저장되지 않음' : '';
+    sheetNoteDirty = restored;
     updateSheetUI();
     $('verse-sheet').hidden = false;
   }
@@ -791,11 +859,18 @@
   function commitSheetNote(silent) {
     var b = sheetCtx.b, c = sheetCtx.c, v = sheetCtx.v;
     if (!v || !b) return;
+    if (memoDraftTimer) { clearTimeout(memoDraftTimer); memoDraftTimer = 0; }
     var val = $('vs-note').value.trim();
     var exist = (getMark(b, c, v) || {}).note || '';
-    if (val === exist) { $('vs-note-status').textContent = ''; return; }
+    if (val === exist) {
+      sheetNoteDirty = false;
+      memoDraftClear(b, c, v);   // v1.6.7: 저장된 내용과 같아졌으면 초안을 지운다
+      $('vs-note-status').textContent = '';
+      return;
+    }
     setMarkField(b, c, v, 'note', val);
     sheetNoteDirty = false;
+    memoDraftClear(b, c, v);     // v1.6.7: 저장(또는 메모 지우기)이 끝나면 초안을 지운다
     $('vs-note-status').textContent = val ? '저장됨' : '메모 삭제됨';
     if (!silent) toast(val ? '메모를 저장했습니다' : '메모를 지웠습니다');
   }
@@ -1179,6 +1254,14 @@
       },
       onError: function (err) {
         var code = String(err || '');
+        if (code === 'device-stopped') {
+          // v1.6.7: 기기 내장 음성이 5회 연속 오류로 멈췄을 때 조용히 끝나지 않게 안내한다
+          ttsPos = null;
+          updateTtsBar();
+          toast(TTS.errorMessage ? TTS.errorMessage(code) : '기기 내장 음성으로 읽지 못해 멈췄습니다', 4500);
+          console.warn('[TTS]', code);
+          return;
+        }
         if (/^preview-/.test(code)) {
           // v1.6.3 (B7): 설정의 「미리 듣기」 실패는 알림만 한다 — 듣고 있던 장·절(ttsPos)를 지우지 않아
           //              하이라이트·장 자동 넘김·100% 완독 판정이 그대로 이어진다. 멈춰 둔 본문 듣기는 TTS 가 이어 준다.
@@ -1273,6 +1356,28 @@
     }
     return best;
   }
+  // v1.6.7: 자동 스크롤 중에도 화면이 꺼지지 않게 WakeLock 을 요청한다.
+  //   TTS(js/tts.js)의 WakeLock 과 별개의 sentinel 을 쓰므로 자동 스크롤을 멈춰도 듣기 중인 화면 꺼짐 방지는 건드리지 않는다
+  //   (OS 가 백그라운드에서 해제하면 release 이벤트로 비우고, 화면에 돌아오면 visibilitychange 에서 다시 요청한다).
+  var asWakeLock = null;
+  function asWakeRequest() {
+    try {
+      if (!autoScroll.active || autoScroll.paused) return;
+      if (asWakeLock) return;
+      if (!(navigator.wakeLock && typeof navigator.wakeLock.request === 'function')) return;
+      navigator.wakeLock.request('screen').then(function (lock) {
+        if (!autoScroll.active || autoScroll.paused) { try { if (lock && lock.release) lock.release(); } catch (e) {} return; }
+        asWakeLock = lock;
+        try { lock.addEventListener('release', function () { if (asWakeLock === lock) asWakeLock = null; }); } catch (e) {}
+      }).catch(function () { /* 배터리 절약 모드 등에서는 거부될 수 있음 */ });
+    } catch (e) {}
+  }
+  function asWakeRelease() {
+    var lock = asWakeLock;
+    asWakeLock = null;
+    try { if (lock && typeof lock.release === 'function') lock.release(); } catch (e) {}
+  }
+
   function autoScrollMax(box) { return Math.max(0, box.scrollHeight - box.clientHeight); }
 
   function autoScrollWaitRemainingMs() {
@@ -1427,6 +1532,7 @@
     autoScroll.lastTs = 0;
     cancelAnimationFrame(autoScroll.raf);
     autoScroll.raf = requestAnimationFrame(autoScrollTick);
+    asWakeRequest();   // v1.6.7: 시작 대기 뒤 스크롤 시작 시점에도 WakeLock 확인
     updateAutoScrollUI();
     toast('자동 스크롤을 시작합니다 (' + asSpeedLabel(settings.autoScrollSpeed) + ')');
   }
@@ -1501,6 +1607,7 @@
     autoScroll.pos = box.scrollTop;
     autoScroll.lastTs = 0;
     updateAutoScrollUI();
+    asWakeRequest();   // v1.6.7: 자동 스크롤 중 화면 꺼짐 방지
     cancelAnimationFrame(autoScroll.raf);
     autoScroll.raf = requestAnimationFrame(autoScrollTick);
     toast('자동 스크롤을 시작합니다 (' + asSpeedLabel(settings.autoScrollSpeed) + ')');
@@ -1514,9 +1621,11 @@
     cancelAnimationFrame(autoScroll.raf);
     autoScroll.raf = 0;
     if (next) {
+      asWakeRelease();   // v1.6.7: 일시정지하면 자동 스크롤의 WakeLock 해제 (TTS 의 WakeLock 과 별개)
       // 일시정지: 장 끝 대기 중이면 남은 시간을 멈춰 둔다
       if (autoScroll.waiting) autoScrollHoldWait();
     } else {
+      asWakeRequest();   // v1.6.7: 다시 시작하면 WakeLock 재요청
       var box = $('reader-scroll');
       if (autoScroll.waiting && (autoScroll.waitKind === 'start' || (box && box.scrollTop >= autoScrollMax(box) - 4))) {
         // 장 끝 대기(바닥) 또는 새 장 시작 대기: 남은 시간만큼 이어서 센다
@@ -1538,6 +1647,7 @@
   function stopAutoScroll() {
     autoScroll.active = false;
     autoScroll.paused = false;
+    asWakeRelease();   // v1.6.7: 자동 스크롤 정지 → 이 자동 스크롤의 WakeLock 해제
     autoScrollClearWait();
     if (autoScroll.raf) cancelAnimationFrame(autoScroll.raf);
     autoScroll.raf = 0;
@@ -1708,6 +1818,44 @@
     return Plan.dayNumberFor(settings.planStart);
   }
   function itemsForDay(d) { return activeDays()[d - 1].items; }
+  // v1.6.7: 통독표 체크 상태 — 「오늘부터 다시 시작」 기준 시각(ms)과 통독표별 수동 체크/해제 표시
+  //   365일 planResetAt · 리딩지져스 rjResetAt (없으면 0 = 기존 동작)
+  var PLAN_CHECKS_KEY = 'kb.planChecks.v1';   // { plan: { 'b:c': { v: true|false, t: ms } }, rj: {…} } — 통독표별 수동 표시
+  var planChecks = loadPlanChecks();
+  function loadPlanChecks() {
+    var raw = Store.load(PLAN_CHECKS_KEY, {});
+    var out = { plan: {}, rj: {} };
+    ['plan', 'rj'].forEach(function (p) {
+      var m = (raw && raw[p] && typeof raw[p] === 'object' && !Array.isArray(raw[p])) ? raw[p] : {};
+      Object.keys(m).forEach(function (k) {
+        if (!/^\d{1,2}:\d{1,3}$/.test(k)) return;
+        var e = m[k];
+        if (!e || typeof e !== 'object') return;
+        var t = Number(e.t);
+        if (!(t > 0 && isFinite(t))) return;
+        out[p][k] = { v: e.v === true, t: Math.floor(t) };
+      });
+    });
+    return out;
+  }
+  function savePlanChecks() { Store.save(PLAN_CHECKS_KEY, planChecks); }
+  function planCheckBucket() { return planMode() === 'readingjesus' ? 'rj' : 'plan'; }
+  function activePlanResetAt() {
+    var v = planMode() === 'readingjesus' ? settings.rjResetAt : settings.planResetAt;
+    return (typeof v === 'number' && isFinite(v) && v > 0) ? v : 0;
+  }
+  // 이 계획에서 그 장을 '완료'로 볼지 — 다시 시작 기준 시각이 있으면 그 이후에 읽은 장(last >= 기준 시각)만 완료.
+  //   통독표에서 직접 체크·해제한 표시(planChecks)가 마지막 읽음보다 나중이면 그 표시를 따른다.
+  //   기준 시각이 없으면(기존 사용자·업그레이드) 예전처럼 읽은 적(count>0)이 있으면 완료로 보아 체크가 사라지지 않는다.
+  function isPlanDone(b, c) {
+    if (Store.getChapterReadCount(b, c) <= 0) return false;
+    var resetAt = activePlanResetAt();
+    if (!resetAt) return true;
+    var readAt = Store.getChapterLastRead(b, c);
+    var ex = planChecks[planCheckBucket()][b + ':' + c];
+    if (ex && ex.t >= resetAt && ex.t > readAt) return ex.v === true;
+    return readAt >= resetAt;
+  }
   function dayLabelText(d) {
     if (planMode() === 'readingjesus' && rjDays && rjDays[d - 1]) {
       var e = rjDays[d - 1];
@@ -1717,12 +1865,12 @@
   }
   function dayAllRead(d) {
     var items = itemsForDay(d);
-    for (var i = 0; i < items.length; i++) if (!isRead(items[i].b, items[i].c)) return false;
+    for (var i = 0; i < items.length; i++) if (!isPlanDone(items[i].b, items[i].c)) return false;
     return true;
   }
   function dayReadCount(d) {
     var items = itemsForDay(d), n = 0;
-    for (var i = 0; i < items.length; i++) if (isRead(items[i].b, items[i].c)) n++;
+    for (var i = 0; i < items.length; i++) if (isPlanDone(items[i].b, items[i].c)) n++;
     return n;
   }
   function fmtShortDate(d) {
@@ -1983,8 +2131,23 @@
     var items = itemsForDay(d);
     var lbl = dayLabelText(d);
     var all = dayAllRead(d);
+    var resetAt = activePlanResetAt();
     if (all) {
-      // v1.5.6: 통독표 체크를 풀 때 clearRead 로 누적 횟수를 통째로 지우지 않고, 장마다 1회씩만 줄인다 (누적 기록 보존).
+      if (resetAt) {
+        // v1.6.7: 다시 시작한 계획에서 체크 해제 — 이 계획의 체크 표시만 지우고 읽은 횟수(회독·연간·주간 장수)는 줄이지 않는다
+        var bucketOff = planChecks[planCheckBucket()];
+        var tsOff = Date.now();
+        items.forEach(function (it) {
+          if (isPlanDone(it.b, it.c)) bucketOff[it.b + ':' + it.c] = { v: false, t: tsOff };
+        });
+        savePlanChecks();
+        renderPlan();
+        updateGlobalProgress();
+        if (activeView === 'reader') updateFooter();
+        toast(lbl + ' 읽음 표시를 해제했습니다 (읽은 횟수는 그대로)');
+        return;
+      }
+      // (기존 v1.5.6) 기준 시각이 없을 때 — clearRead 로 누적 횟수를 통째로 지우지 않고, 장마다 1회씩만 줄인다 (누적 기록 보존).
       //          2회 이상 누적된 장이 있으면 1회만 줄어 계속 읽음 상태로 남으므로 먼저 확인한다.
       var multi = 0;
       for (var k = 0; k < items.length; k++) {
@@ -2011,9 +2174,15 @@
           : (lbl + ' 읽음 표시를 해제했습니다')));
       return;
     }
+    var bucketOn = resetAt ? planChecks[planCheckBucket()] : null;
+    var tsOn = Date.now();
     items.forEach(function (it) {
+      if (isPlanDone(it.b, it.c)) return;
       if (Store.getChapterReadCount(it.b, it.c) === 0) Store.incrementRead(it.b, it.c);
+      // v1.6.7: 다시 시작 전에 읽은 기록이 있는 장 — 횟수는 늘리지 않고 이번 계획의 완료 표시만 한다
+      else if (bucketOn) bucketOn[it.b + ':' + it.c] = { v: true, t: tsOn };
     });
+    if (bucketOn) savePlanChecks();
     renderPlan();
     updateGlobalProgress();
     if (activeView === 'reader') updateFooter();
@@ -2783,6 +2952,20 @@
   }
   function closeFontSheet() { $('font-modal').hidden = true; }
 
+  // v1.6.7: Android 뒤로 가기(popstate) — 열려 있는 시트·모달이 있으면 장을 바꾸지 않고 그것만 닫는다.
+  //   가장 위(나중에 열린) 오버레이부터 닫는다. 열린 오버레이가 없을 때는 기존처럼 장을 이동한다.
+  function closeTopOverlay() {
+    var s = $('settings-modal');
+    if (s && !s.hidden) { closeSettings(); return true; }
+    var t = $('trans-modal');
+    if (t && !t.hidden) { closeTransModal(); return true; }
+    var f = $('font-modal');
+    if (f && !f.hidden) { closeFontSheet(); return true; }
+    var vs = $('verse-sheet');
+    if (vs && !vs.hidden) { closeVerseSheet(false); return true; }
+    return false;
+  }
+
   // ══════════════════════════════════════════════════════════════════
   // 백업 / 복원
   // ══════════════════════════════════════════════════════════════════
@@ -2807,7 +2990,7 @@
         autoScrollNext: settings.autoScrollNext,
         autoScrollSpeed: settings.autoScrollSpeed
       },
-      plan: { start: settings.planStart, mode: settings.planMode, rjStart: settings.rjStart },   // v1.6.0: 통독표 모드·리딩지져스 시작일 (기존 start 는 그대로)
+      plan: { start: settings.planStart, mode: settings.planMode, rjStart: settings.rjStart, resetAt: settings.planResetAt, rjResetAt: settings.rjResetAt },   // v1.6.0: 통독표 모드·리딩지져스 시작일 · v1.6.7: 다시 시작 기준 시각 (기존 start 는 그대로)
       read: Store.cloneReadMap(),   // v1.4.0: { count, years, last } · v1.5.9: days(날짜별 읽은 횟수) 포함 — 읽은 횟수·연도별·날짜별 기록 포함
       marks: marksMap
     };
@@ -2918,8 +3101,11 @@
         if (isValidDateStr(data.plan.start)) settings.planStart = data.plan.start;
         if (data.plan.mode === 'readingjesus' || data.plan.mode === '365') settings.planMode = data.plan.mode;
         if (isValidDateStr(data.plan.rjStart)) settings.rjStart = data.plan.rjStart;
+        // v1.6.7: 다시 시작 기준 시각(선택) — 양수 ms 만 반영, 없거나 잘못된 백업은 기존 값 유지 · 기준 시각을 새로 받으면 그 계획의 수동 체크 표시는 비운다
+        if (typeof data.plan.resetAt === 'number' && isFinite(data.plan.resetAt) && data.plan.resetAt > 0) { settings.planResetAt = data.plan.resetAt; planChecks.plan = {}; }
+        if (typeof data.plan.rjResetAt === 'number' && isFinite(data.plan.rjResetAt) && data.plan.rjResetAt > 0) { settings.rjResetAt = data.plan.rjResetAt; planChecks.rj = {}; }
       }
-      saveSettings(); saveMarks();
+      saveSettings(); saveMarks(); savePlanChecks();
       TTS.setRate(settings.ttsRate);
       TTS.setVoice(settings.ttsVoice);
       if (TTS.getEngine() !== settings.ttsEngine) stopTts();   // v1.5.8
@@ -3091,6 +3277,14 @@
     $('vs-note').addEventListener('input', function () {
       sheetNoteDirty = true;
       $('vs-note-status').textContent = '저장되지 않음';
+      // v1.6.7: 입력 중인 메모를 300ms 뒤 초안으로 저장한다 — 저장·시트 닫기 전에 앱이 종료돼도 잃지 않게
+      if (memoDraftTimer) clearTimeout(memoDraftTimer);
+      var typed = this.value;
+      memoDraftTimer = setTimeout(function () {
+        memoDraftTimer = 0;
+        var ctx = sheetCtx;
+        if (ctx && ctx.b && ctx.c && ctx.v && !$('verse-sheet').hidden) memoDraftSet(ctx.b, ctx.c, ctx.v, typed);
+      }, MEMO_DRAFT_DEBOUNCE_MS);
     });
     $('vs-note-save').addEventListener('click', function () { commitSheetNote(false); });
 
@@ -3184,14 +3378,17 @@
     $('btn-plan-reset').addEventListener('click', function () {
       var isRj = planMode() === 'readingjesus';
       var msg = isRj
-        ? '오늘을 시작일로 리딩지져스 45주를 새로 시작할까요?\n(일요일은 휴식·보충일이라 오늘이 일요일이면 다가오는 월요일부터 1일차입니다. 읽음 기록은 그대로 유지됩니다)'
-        : '오늘을 1일차로 새 통독 계획을 시작할까요?\n(읽음 기록은 그대로 유지됩니다)';
+        ? '오늘을 시작일로 리딩지져스 45주를 새로 시작할까요?\n(일요일은 휴식·보충일이라 오늘이 일요일이면 다가오는 월요일부터 1일차입니다.\n오늘 이전에 읽은 장의 체크는 물리지만 읽은 횟수·회독 기록은 그대로 유지됩니다)'
+        : '오늘을 1일차로 새 통독 계획을 시작할까요?\n(오늘 이전에 읽은 장의 체크는 물리지만 읽은 횟수·회독 기록은 그대로 유지됩니다)';
       if (!window.confirm(msg)) return;
-      if (isRj) { settings.rjStart = Plan.todayStr(); }
-      else { settings.planStart = Plan.todayStr(); }
+      var now = Date.now();
+      // v1.6.7: 다시 시작 시각을 저장 — 이 시각 이후에 읽은 장만 새 계획의 완료로 체크된다 (이전 읽음 횟수 보존)
+      if (isRj) { settings.rjStart = Plan.todayStr(); settings.rjResetAt = now; planChecks.rj = {}; }
+      else { settings.planStart = Plan.todayStr(); settings.planResetAt = now; planChecks.plan = {}; }
+      savePlanChecks();
       saveSettings();
       renderPlan();
-      toast(isRj ? '오늘부터 리딩지져스 45주를 다시 시작했습니다' : '오늘부터 1일차로 다시 시작했습니다');
+      toast(isRj ? '오늘부터 리딩지져스 45주를 다시 시작했습니다 (읽음 횟수는 그대로)' : '오늘부터 1일차로 다시 시작했습니다 (읽음 횟수는 그대로)');
       scrollToPlanDay(1);
     });
 
@@ -3307,6 +3504,18 @@
       if (f) importBackupFile(f);
     });
 
+    // v1.6.7: 앱이 백그라운드로 가거나 닫히기 직전에 디바운스 중인 메모 초안을 바로 저장한다
+    window.addEventListener('pagehide', memoDraftFlush);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') {
+        memoDraftFlush();
+        asWakeRelease();   // v1.6.7: 숨김 때 OS 가 해제하므로 참조를 비워 두고, 다시 보일 때 재요청한다
+        return;
+      }
+      // v1.6.7: 화면에 돌아오면 자동 스크롤이 계속 진행 중일 때만 WakeLock 을 다시 요청한다 (TTS 는 자체적으로 요청)
+      if (autoScroll.active && !autoScroll.paused) asWakeRequest();
+    });
+
     // 번역본 시트
     $('trans-close').addEventListener('click', closeTransModal);
     $('trans-modal').addEventListener('click', function (e) { if (e.target === $('trans-modal')) closeTransModal(); });
@@ -3319,6 +3528,14 @@
     // 브라우저 뒤로/앞으로 (장 이동)
     window.addEventListener('popstate', function (ev) {
       if (!KRV) return;
+      // v1.6.7: 시트·설정·글꼴·번역본 오버레이가 열려 있으면 뒤로 가기는 먼저 그 오버레이만 닫는다 (뒤의 장이 바뀌지 않게).
+      //          방금 pop 으로 되돌아간 히스토리 항목을 지금 장으로 다시 push 해 두어 다음 뒤로 가기는 정상 동작한다.
+      if (closeTopOverlay()) {
+        try {
+          if (window.history && history.pushState) history.pushState({ b: current.b, c: current.c }, '', '#' + current.b + '-' + current.c);
+        } catch (e) {}
+        return;
+      }
       var st = ev.state;
       var b = st && st.b, c = st && st.c;
       if (!b) {

@@ -34,7 +34,14 @@
    - v1.6.4: 음성 진행률 콜백 onProgress(ratio 0~1, { index, item, currentTime, duration, engine })
              · AI 음성(edge·google): 단일 <audio> 의 timeupdate + 재생 중 120ms 진행률 타이머(일시정지·정지·종료·오류·절 전환 시 즉시 중단, duration 이 유한하고 0보다 클 때만)
              · 기기 내장 음성: utter.onboundary(charIndex/글자수) 또는 200ms 추정 타이머(글자수 ÷ (5.5자/초 × 배속))
-   신구약 성경읽기 v1.6.4 */
+   - v1.6.7: 외부 검수 13건 중 음성 관련 수정
+             (1) Google 400 응답 본문에 API_KEY_INVALID / "API key not valid" 가 있으면 일시 오류(무료 AI 음성 우회)가 아니라
+                 키 오류('google-key')로 알리고 "Google API 키를 확인해 주세요" 로 안내
+             (2) 미리 듣기가 멈춰 둔 본문 듣기를 되살릴 때는 previewPausedMain === true 일 때만(사용자가 이미 직접 일시정지한 경우는 건드리지 않음)
+             (3) 기기 내장 음성이 5회 연속 오류로 정지할 때 조용히 멈추지 않고 'device-stopped' 오류로 알림
+             (4) loadAudioSafe — 실제로 요청한 엔진·목소리의 캐시 키와 응답 키가 일치할 때만 BStore.ttsPut (Google 실패 → 무료 AI 음성 우회 경쟁 시 잘못된 키 캐시 방지)
+             (5) ko-KR-Wavenet-B 성별 표기 남성 → 여성 (Google Cloud 공식 목소리 목록 FEMALE)
+   신구약 성경읽기 v1.6.7 */
 (function (root) {
   'use strict';
 
@@ -64,7 +71,7 @@
     { name: 'ko-KR-Neural2-B', label: 'ko-KR-Neural2-B · 여성 · 밝은 톤' },
     { name: 'ko-KR-Neural2-C', label: 'ko-KR-Neural2-C · 남성 · 차분한 낭독' },
     { name: 'ko-KR-Wavenet-A', label: 'ko-KR-Wavenet-A · 여성 · 자연스러운 낭독' },
-    { name: 'ko-KR-Wavenet-B', label: 'ko-KR-Wavenet-B · 남성 · 차분한 톤' },
+    { name: 'ko-KR-Wavenet-B', label: 'ko-KR-Wavenet-B · 여성 · 차분한 톤' },
     { name: 'ko-KR-Wavenet-C', label: 'ko-KR-Wavenet-C · 남성 · 밝은 톤' },
     { name: 'ko-KR-Wavenet-D', label: 'ko-KR-Wavenet-D · 남성 · 깊은 톤' }
   ];
@@ -208,6 +215,10 @@
     if (handlers.onUsage) { try { handlers.onUsage(); } catch (e) {} }
   }
   function isGoogleLimitError(err) { return !!(err && err.code === 'safe-limit'); }
+  // v1.6.7: Google 400 응답이 API 키 무효(API_KEY_INVALID · "API key not valid")일 때 — 일시 오류가 아닌 키 오류
+  function isGoogleKeyError(err) {
+    return !!(err && Number(err.status) === 400 && err.apiKeyInvalid === true);
+  }
   // v1.5.6: 계정·인증·결제·할당량 문제(401·402·403·429) — 이번 달 동안 지속 우회(저장), 설정의 「Google 음성 다시 시도」로 해제
   function isGoogleHardError(err) {
     var st = Number((err && err.status) || 0);
@@ -253,6 +264,7 @@
   var previewAudio = null;
   var previewUrl = '';
   var previewGen = 0;
+  var previewPausedMain = false;   // v1.6.7: 미리 듣기 시작이 실제로 재생 중이던 본문을 멈춰 두었을 때만 true (사용자가 이미 일시정지한 경우 false)
 
   // ── v1.6.4: 음성 진행률 콜백(onProgress) — 긴 절 자동 스크롤 동기화용 ──────
   var PROGRESS_INTERVAL_MS = 120;        // AI 음성 재생 중 진행률 알림 간격 (timeupdate 보완 — 더 매끄러운 스크롤)
@@ -358,10 +370,30 @@
       Promise.resolve(fp).then(function (res) {
         if (settled) return;
         if (!res || !res.ok) {
-          var herr = new Error('HTTP ' + (res ? res.status : '?'));
-          herr.status = res ? res.status : 0;
-          herr.code = 'http-' + (res ? res.status : '0');
-          finish(herr); return;
+          var status = res ? Number(res.status) || 0 : 0;
+          function httpErr(detail) {
+            var herr = new Error('HTTP ' + (status || '?'));
+            herr.status = status;
+            herr.code = 'http-' + (status || '0');
+            if (detail) {
+              herr.body = String(detail).slice(0, 4000);
+              // v1.6.7: Google 400 본문에 API 키 무효 표시가 있으면 키 오류로 구분한다 (일시 오류로 묶지 않음)
+              herr.apiKeyInvalid = /API_KEY_INVALID|API key not valid|API key expired|invalid[^\n]{0,40}api[ _]key/i.test(herr.body);
+            }
+            return herr;
+          }
+          // v1.6.7: Google 400 오류는 본문을 읽어 API 키 무효(API_KEY_INVALID · "API key not valid")인지 가린다
+          if (status === 400 && res && typeof res.text === 'function') {
+            Promise.resolve().then(function () { return res.text(); }).then(function (txt) {
+              if (settled) return;
+              finish(httpErr(txt));
+            }, function () {
+              if (settled) return;
+              finish(httpErr(''));
+            });
+            return;
+          }
+          finish(httpErr('')); return;
         }
         var parsed;
         try { parsed = parse ? parse(res) : res; }
@@ -926,6 +958,7 @@
 
   function googleErrorCode(err) {
     if (err && err.code === 'safe-limit') return 'google-safe-limit';
+    if (isGoogleKeyError(err)) return 'google-key';
     if (err && err.status) return 'google-http-' + err.status;
     if (err && err.code === 'no-audio') return 'google-no-audio';
     if (err && err.code === 'timeout') return 'google-timeout';
@@ -956,11 +989,17 @@
       var eff = effectiveEngine();
       var isEdge = eff === 'edge';
       var voice = isEdge ? edgeVoice : googleVoice;
+      // v1.6.7: 실제로 음성을 요청할 때의 엔진·목소리 기준 캐시 키를 기억해 둔다
+      var fetchKey = isEdge ? eKey(item) : gKey(item);
       var req = isEdge
         ? requestEdgeAudio(item.text, voice)
         : requestGoogleAudio(item.text, voice, apiKey);
       return req.then(function (blob) {
-        if (hasBStore()) {
+        // v1.6.7: 받는 사이 엔진이 바뀌었을 수 있다(예: Google 실패 → 무료 AI 음성 우회).
+        //         응답을 실제로 만든 엔진·목소리의 키가 요청 키와 같을 때만 캐시에 저장한다 —
+        //         무료 AI 음성이 Google 캐시 키(g|…) 아래 들어가는 경쟁을 막는다.
+        var keyEngineOk = (isEdge && key.charAt(0) === 'e') || (!isEdge && key.charAt(0) === 'g');
+        if (hasBStore() && fetchKey === key && keyEngineOk) {
           return root.BStore.ttsPut({ key: key, blob: blob, text: item.text, voice: voice, rate: SYNTH_RATE })
             .then(function () { return { ok: true, blob: blob, cached: false }; }, function () { return { ok: true, blob: blob, cached: false }; });
         }
@@ -1072,6 +1111,7 @@
         if (prefetch[key] === p) delete prefetch[key];
         var err = res && res.err;
         if (err && err.code === 'aborted') return;
+        if (isGoogleKey && isGoogleKeyError(err)) return;   // v1.6.7: 키 오류는 본문 재생에서 'google-key' 로 안내 (우회 켜지 않음)
         if (isGoogleKey && isGoogleFallbackError(err)) {
           if (isGoogleLimitError(err)) activateGoogleFallback('limit');
           else if (isGoogleHardError(err)) activateGoogleFallback('error');
@@ -1144,6 +1184,11 @@
         if (pending && pending.gen === myGen && pending.i === i) pending = null;
         var err = res && res.err;
         if (err && err.code === 'aborted') return;
+        if (eff === 'google' && isGoogleKeyError(err)) {
+          // v1.6.7: API 키 무효 — 일시 오류로 우회하지 않고 키를 확인하라는 안내와 함께 정지한다
+          failCloud('google-key');
+          return;
+        }
         if (eff === 'google' && isGoogleFallbackError(err)) {
           // 재생을 멈추지 않고 무료 AI 음성으로 같은 절부터 이어서 재생
           //  v1.5.6: 월 안전 상한('limit')과 인증·결제·할당량 오류(401·402·403·429, 'error')만 이번 달 지속 우회로 저장하고,
@@ -1383,6 +1428,8 @@
         emitError(err);
         if (errStreak >= 5) {
           stop();
+          // v1.6.7: 5회 연속 오류로 기기 음성이 멈출 때 조용히 끝나지 않고 분명한 안내를 남긴다
+          emitError('device-stopped');
           return;
         }
         // 이 절은 건너뛰고 다음 절 시도
@@ -1479,6 +1526,7 @@
     stopPreviewAudio();
     try { if (synth) synth.cancel(); } catch (e) {}
     playing = false; paused = false; idx = -1;
+    previewPausedMain = false;
     syncMediaSession();
   }
 
@@ -1511,6 +1559,7 @@
   function resume() {
     if (!playing || !paused) return;
     paused = false;
+    previewPausedMain = false;   // v1.6.7: 본문을 직접 재개하면 미리 듣기 자동 재개 상태는 끝난다
     stopPreviewAudio();   // v1.5.8: 미리 듣기와 본문이 겹쳐 들리지 않게
     acquireWake();
     if (isCloud()) {
@@ -1568,8 +1617,12 @@
   //              ttsPos(듣던 장·절)·자동 넘김·100% 완독 판정을 건드리지 않는다.
   //              미리 듣기 때문에 잠시 멈춰 둔 본문 듣기는 실패하면 원래대로 이어서 듣게 한다.
   function previewFailed(code) {
+    // v1.6.7: 미리 듣기가 실제로 멈춰 둔 본문 듣기(previewPausedMain)만 되살린다 —
+    //          사용자가 이미 직접 일시정지해 둔 본문은 미리 듣기 실패로 갑자기 재생되지 않는다.
+    var resumeMain = previewPausedMain;
+    previewPausedMain = false;
     emitError('preview-' + code);
-    if (playing && paused && isCloud() && !previewAudio) resume();
+    if (resumeMain && playing && paused && isCloud() && !previewAudio) resume();
   }
 
   function playPreviewBlob(blob, myGen, errCode, useRate) {
@@ -1606,7 +1659,8 @@
       var evname = isValidEdgeVoice(voiceUriOrName) ? String(voiceUriOrName) : edgeVoice;
       var er = clampRate(previewRate != null ? previewRate : 1.0);
       try {
-        if (playing && !paused) pause();   // 본문 듣기 중이면 잠시 멈추고 미리 듣기
+        previewPausedMain = false;
+        if (playing && !paused) { pause(); previewPausedMain = true; }   // 본문 듣기 중이면 잠시 멈추고 미리 듣기
         stopPreviewAudio();
         var emyGen = previewGen;
         requestEdgeAudio(PREVIEW_TEXT, evname).then(function (blob) {
@@ -1625,7 +1679,8 @@
       var vname = (voiceUriOrName && /^ko-KR-/.test(String(voiceUriOrName))) ? String(voiceUriOrName) : googleVoice;
       var r = clampRate(previewRate != null ? previewRate : 1.0);
       try {
-        if (playing && !paused) pause();   // 본문 듣기 중이면 잠시 멈추고 미리 듣기
+        previewPausedMain = false;
+        if (playing && !paused) { pause(); previewPausedMain = true; }   // 본문 듣기 중이면 잠시 멈추고 미리 듣기
         stopPreviewAudio();
         var myGen = previewGen;
         requestGoogleAudio(PREVIEW_TEXT, vname, apiKey).then(function (blob) {
@@ -1641,7 +1696,8 @@
 
     if (!deviceSupported) return false;
     try {
-      if (playing && !paused) pause();   // 본문 듣기 중이면 잠시 멈추고 미리 듣기
+      previewPausedMain = false;
+      if (playing && !paused) { pause(); previewPausedMain = true; }   // 본문 듣기 중이면 잠시 멈추고 미리 듣기
       stopPreviewAudio();
       previewUtter = null;
       try { synth.cancel(); } catch (e) {}
@@ -1673,6 +1729,7 @@
     if (/^edge-/.test(code)) return '무료 AI 음성 오류 · 잠시 후 다시 시도해 주세요';
 
     if (code === 'google-missing-key') return 'Google Cloud API 키를 먼저 입력해 주세요 (설정 → 소리 내어 읽기)';
+    if (code === 'google-key') return 'Google API 키를 확인해 주세요 · 설정 → 소리 내어 읽기에서 키를 다시 입력해 주세요';
     if (code === 'google-safe-limit') return 'Google 무료 안전 상한에 도달했습니다 · 무료 AI 음성으로 자동 전환합니다';
     if (code === 'google-http-400') return 'Google TTS 요청 오류(400) · API 키와 목소리·배속 설정을 확인해 주세요';
     if (code === 'google-http-401' || code === 'google-http-403') {
@@ -1685,6 +1742,7 @@
     if (code === 'google-bad-response') return 'Google TTS 응답이 불완전했습니다 · 다시 시도해 주세요';
     if (code === 'google-network') return 'Google TTS에 연결하지 못했습니다 · 인터넷 연결을 확인해 주세요';
     if (code === 'google-play') return 'Google TTS 음성을 재생하지 못했습니다 · 다시 시도해 주세요';
+    if (code === 'device-stopped') return '기기 내장 음성으로 읽지 못해 멈췄습니다 · 다른 음성을 고르거나 설정에서 무료 AI 음성으로 바꿔 보세요';
     return 'Google TTS 오류 · 잠시 후 다시 시도해 주세요';
   }
 

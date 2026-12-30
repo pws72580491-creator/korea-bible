@@ -1,5 +1,5 @@
 /* 저장소 계층 — 설정·읽음(장별 횟수·연도별 횟수·날짜별 횟수)·표시·이어 듣기 위치·장별 재생 절 누적·Google TTS 월간 사용량(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
-   신구약 성경읽기 v1.6.4 */
+   신구약 성경읽기 v1.6.7 */
 (function (root) {
   'use strict';
 
@@ -234,6 +234,12 @@
     if (!e) return 0;
     var y = String(year != null ? parseInt(year, 10) : currentYear());
     return e.years[y] || 0;
+  }
+  // v1.6.7: 통독표 「오늘부터 다시 시작」 기준 시각(planResetAt / rjResetAt) 이후에 읽은 장만 완료로 세기 위한 도우미.
+  //   장 엔트리의 last(마지막으로 읽은 시각 — v1.4.0부터 기록·백업에도 포함)를 그대로 쓴다.
+  function getChapterLastRead(b, c) {
+    var e = getReadEntry(b, c);
+    return e ? (e.last || 0) : 0;
   }
   function incrementRead(b, c, year, now) {
     var key = cleanReadKey(b + ':' + c);
@@ -745,6 +751,7 @@
     getReadEntry: getReadEntry,
     getChapterReadCount: getChapterReadCount,
     getChapterYearReadCount: getChapterYearReadCount,
+    getChapterLastRead: getChapterLastRead,       // v1.6.7: 장별 마지막으로 읽은 시각(ms) — 통독표 다시 시작 기준 비교용
     incrementRead: incrementRead,
     decrementRead: decrementRead,
     toggleRead: toggleRead,
