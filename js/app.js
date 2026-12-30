@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.7.2 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.7.3 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.7.2';
+  var APP_VERSION = '1.7.3';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', sage: '#eef2ec', dark: '#12151b', espresso: '#1e1a16' };
@@ -557,6 +557,7 @@
   // ══════════════════════════════════════════════════════════════════
   function showView(name) {
     if (!VIEW_TITLES[name] && name !== 'reader') name = 'reader';
+    if (name !== 'reader') ttsScrollHalt();   // v1.7.3: 다른 탭으로 가면 진행 중인 rAF 글라이드를 즉시 멈춘다
     if (name !== 'reader' && autoScroll.active) stopAutoScroll();
     if (name !== 'reader') immersiveShow();   // v1.7.1: 읽기 탭을 벗어나면 하단 메뉴를 항상 보인다
     var prevView = activeView;
@@ -1161,7 +1162,24 @@
   var TTS_SCROLL_BOTTOM_MARGIN = 14;     // 듣기 바·하단 내비 위 숨 쉴 여백(px)
   var TTS_SCROLL_HOLD_START = 0.08;      // 진행률 0~8%: 맨 위에서 머문다
   var TTS_SCROLL_HOLD_END = 0.88;        // 진행률 88%~100%: 맨 아래에서 머문다
-  var ttsScroll = { active: false, verse: -1, el: null, manual: false, lastRatio: -1 };
+  // v1.7.3: 60fps 연속 글라이드 — 진행률 알림(120~250ms 간격)이 올 때마다 scrollTop 을 한 번에 점프시키면
+  //   뚝뚝 끊겨 보여서, requestAnimationFrame 루프가 매 프레임 조금씩(시간 기반 지수 평활 + 샘플 사이 완만한 선형 예측)
+  //   목표 위치로 옮긴다. 오버슈트 없음 · [0, maxTop] 클램프 · 소수점 누적(정수 px 만 받는 기기에서도 계단 현상 방지).
+  var TTS_SCROLL_TAU_MS = 80;            // 목표를 따라가는 지수 평활 시간상수(ms) — 작을수록 빨리 붙는다
+  var TTS_SCROLL_PREDICT_MS = 140;       // 진행률 샘플 사이에서 앞을 내다보는 최대 시간(ms · 120ms 타이머 + 여유)
+  var TTS_SCROLL_PREDICT_FACTOR = 0.9;   // 예측은 최근 속도의 90% 만 — 실제 샘플이 뒤따라와도 뒤로 돌아가지 않게
+  var TTS_SCROLL_MAX_RATE = 0.00025;     // ratio/ms 상한 — 뒤로 탐색·큰 점프(탐색)는 예측하지 않는다
+  var TTS_SCROLL_RATE_GAP_MS = 400;       // 진행률 샘플 사이가 이보다 벌어지면 연속 재생이 아니라고 보고 예측하지 않는다
+  var TTS_SCROLL_EPS = 0.05;             // px — 목표와 이만큼 가까우면 정착한 것으로 본다
+  var TTS_SCROLL_MAX_SPEED = 2.0;         // px/ms 상한(2000px/s) — 절이 크게 바뀔 때도 한 프레임에 튀지 않고 빠르게 미끄러지듯
+  var TTS_SCROLL_RESTART_GAP = 0.6;       // px — 정착한 뒤 이보다 작은 차이면 다시 굴리지 않는다 (정수 px 로 반올림되는 기기에서 0.5px 오르내림 방지)
+  var ttsScroll = {
+    active: false, verse: -1, el: null, manual: false, lastRatio: -1,
+    raf: 0, lastTs: 0, pos: 0, goal: 0, anchorTop: 0, maxScroll: 0, maxTop: 0,
+    ratio: -1, ratioTs: 0, rate: 0,
+    intOnly: false, fracChecked: false, accum: 0, lastWritten: 0,
+    behaviorSaved: false, behaviorBox: null, prevBehavior: null
+  };
 
   function ttsScrollBox() {
     var box = $('reader-scroll');
@@ -1206,6 +1224,117 @@
     try { box.scrollTop = top; } catch (e) {}
     try { box.style.scrollBehavior = prev == null ? '' : prev; } catch (e) {}
   }
+  // ══════════════════════════════════════════════════════════════════
+  // v1.7.3: 60fps 연속 글라이드(rAF) — 진행률에 맞춰 scrollTop 을 매 프레임 조금씩 옮긴다
+  //  · ttsScrollOnProgress 는 목표(goal)·기준 기하(anchorTop·maxScroll)·최근 진행률 속도만 갱신하고 루프를 깨운다
+  //  · 루프는 active && !manual && ttsScrollAllowed() && !ttsScrollOverlayOpen() 인 동안만 돈다
+  //  · 일시정지·정지·절 변경·오버레이 열림·탭 이동·화면 숨김·사용자 터치·ttsScrollReset() 에서는 즉시 rAF 를 끊는다
+  // ══════════════════════════════════════════════════════════════════
+  function ttsScrollNow() {
+    try { if (window.performance && performance.now) return performance.now(); } catch (e) {}
+    return Date.now();
+  }
+  function ttsScrollReducedMotion() {
+    try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; }
+  }
+  // 진행률 0~1 → 이동 비율 0~1 (8%~88% 구간 S자, 그 밖은 위·아래에서 머문다 — v1.6.4 그대로)
+  function ttsScrollCurve(ratio) {
+    if (ratio <= TTS_SCROLL_HOLD_START) return 0;
+    if (ratio >= TTS_SCROLL_HOLD_END) return 1;
+    var t = (ratio - TTS_SCROLL_HOLD_START) / (TTS_SCROLL_HOLD_END - TTS_SCROLL_HOLD_START);
+    return t * t * (3 - 2 * t);
+  }
+  // 진행률 r 일 때의 절대 scrollTop 목표 — 절 윗줄이 topBound 에 오는 기준점(anchorTop) + 최대로 내려갈 양(maxScroll) * 커브
+  function ttsScrollTopFor(r) {
+    var top = ttsScroll.anchorTop + ttsScroll.maxScroll * ttsScrollCurve(r);
+    if (top < 0) top = 0; else if (top > ttsScroll.maxTop) top = ttsScroll.maxTop;
+    return top;
+  }
+  // 루프가 도는 동안에는 scroll-behavior 를 'auto' 로 잠가 둔다 (매 프레임 토글하지 않는다). 끝날 때 원래 인라인 값으로 되돌린다
+  function ttsScrollHoldBehavior(box) {
+    if (ttsScroll.behaviorSaved) return;
+    try {
+      ttsScroll.prevBehavior = box.style.scrollBehavior;
+      box.style.scrollBehavior = 'auto';
+      ttsScroll.behaviorBox = box;
+      ttsScroll.behaviorSaved = true;
+    } catch (e) {}
+  }
+  function ttsScrollRestoreBehavior() {
+    if (!ttsScroll.behaviorSaved) return;
+    try { if (ttsScroll.behaviorBox) ttsScroll.behaviorBox.style.scrollBehavior = ttsScroll.prevBehavior == null ? '' : ttsScroll.prevBehavior; } catch (e) {}
+    ttsScroll.behaviorSaved = false;
+    ttsScroll.behaviorBox = null;
+    ttsScroll.prevBehavior = null;
+  }
+  // rAF 루프만 멈춘다 (상태는 그대로 — 일시정지·오버레이·탭 이동 뒤 다시 이어 갈 수 있게)
+  function ttsScrollHalt() {
+    if (ttsScroll.raf) { try { cancelAnimationFrame(ttsScroll.raf); } catch (e) {} ttsScroll.raf = 0; }
+    ttsScrollRestoreBehavior();
+    ttsScroll.lastTs = 0;
+  }
+  // 한 프레임 쓰기 — 소수점 scrollTop 을 받아들이면 소수점 그대로, 정수 px 만 받는 기기면 소수점을 모아 1px 씩 옮긴다
+  function ttsScrollWrite(box, top) {
+    if (top < 0) top = 0; else if (top > ttsScroll.maxTop) top = ttsScroll.maxTop;
+    var w = top;
+    if (ttsScroll.intOnly) {
+      // accum = 지금 프레임이 원하는 소수점 위치 − 마지막으로 쓴 정수 px. 1px 넘게 벌어졌을 때만 그만큼 옮긴다
+      ttsScroll.accum = top - ttsScroll.lastWritten;
+      var step = 0;
+      if (ttsScroll.accum >= 1) step = Math.floor(ttsScroll.accum);
+      else if (ttsScroll.accum <= -1) step = Math.ceil(ttsScroll.accum);
+      if (step !== 0) { ttsScroll.lastWritten += step; ttsScroll.accum = top - ttsScroll.lastWritten; }
+      w = ttsScroll.lastWritten;
+    } else {
+      w = Math.round(top * 100) / 100;
+      ttsScroll.lastWritten = w;
+    }
+    try {
+      if (ttsScrollIsDoc(box)) window.scrollTo(0, w);
+      else box.scrollTop = w;
+    } catch (e) {}
+    if (!ttsScroll.fracChecked && Math.abs(w - Math.round(w)) > 0.02) {
+      // 소수점 쓰기를 한 번 해 보고, 그대로 돌아오지 않으면(정수 px 만 받는 기기) 소수점 누적 모드로 전환한다
+      ttsScroll.fracChecked = true;
+      try {
+        var got = ttsScrollGet(box);
+        if (Math.abs(got - w) > 0.05) { ttsScroll.intOnly = true; ttsScroll.accum = 0; ttsScroll.lastWritten = Math.round(got); }
+      } catch (e) {}
+    }
+  }
+  function ttsScrollFrame() {
+    ttsScroll.raf = 0;
+    if (!ttsScroll.active || ttsScroll.manual || !ttsScroll.el) { ttsScrollHalt(); return; }
+    if (!ttsScroll.el.isConnected || !ttsScroll.el.parentNode) { ttsScrollReset(); return; }
+    if (!ttsScrollAllowed() || ttsScrollOverlayOpen() || document.visibilityState === 'hidden') { ttsScrollHalt(); return; }
+    var box = ttsScrollBox();
+    var now = ttsScrollNow();
+    var dt = ttsScroll.lastTs ? Math.min(100, Math.max(0, now - ttsScroll.lastTs)) : 16;
+    ttsScroll.lastTs = now;
+    var goal = ttsScroll.goal;
+    var since = 0, predActive = false;
+    // 최근 진행률 샘플 사이를 완만하게 선형 예측 — 커브가 88% 에서 멈추고 예측은 90%·최대 140ms 라 오버슈트하지 않는다
+    if (ttsScroll.rate > 0 && ttsScroll.ratio >= 0) {
+      since = now - ttsScroll.ratioTs;
+      if (since < 0) since = 0;
+      var hz = since > TTS_SCROLL_PREDICT_MS ? TTS_SCROLL_PREDICT_MS : since;
+      var rp = ttsScroll.ratio + ttsScroll.rate * hz * TTS_SCROLL_PREDICT_FACTOR;
+      if (rp > 1) rp = 1;
+      if (rp > ttsScroll.ratio) { goal = ttsScrollTopFor(rp); predActive = true; }
+    }
+    // 시간(dt)에 독립적인 지수 평활 — 프레임이 빨라도 느려도 같은 속도로 따라간다
+    var step = (goal - ttsScroll.pos) * (1 - Math.exp(-dt / TTS_SCROLL_TAU_MS));
+    var maxStep = TTS_SCROLL_MAX_SPEED * dt;
+    if (step > maxStep) step = maxStep; else if (step < -maxStep) step = -maxStep;
+    var next = ttsScroll.pos + step;
+    if (!predActive && Math.abs(goal - next) < TTS_SCROLL_EPS) next = goal;
+    ttsScroll.pos = next;
+    ttsScrollWrite(box, next);
+    var moving = Math.abs(goal - next) > 0.01;
+    var predicting = predActive && since < TTS_SCROLL_PREDICT_MS && goal - next > 0.01;
+    if (moving || predicting) ttsScroll.raf = requestAnimationFrame(ttsScrollFrame);
+    else ttsScrollHalt();   // 목표에 정착 — 다음 진행률 알림이 오면 다시 켠다
+  }
   // v1.7.1: 안전 영역(홈 인디케이터 등) 아래 여백(px) — :root 의 --safe-b(env(safe-area-inset-bottom)) 값을 읽는다
   function safeAreaBottom() {
     try {
@@ -1240,11 +1369,18 @@
     try { return !!document.querySelector('.overlay:not([hidden])'); } catch (e) { return false; }
   }
   function ttsScrollReset() {
+    ttsScrollHalt();   // v1.7.3: rAF 루프도 즉시 끊는다
     ttsScroll.active = false;
     ttsScroll.verse = -1;
     ttsScroll.el = null;
     ttsScroll.manual = false;
     ttsScroll.lastRatio = -1;
+    ttsScroll.ratio = -1;
+    ttsScroll.ratioTs = 0;
+    ttsScroll.rate = 0;
+    ttsScroll.goal = 0;
+    ttsScroll.pos = 0;
+    ttsScroll.accum = 0;
   }
   function ttsScrollAllowed() {
     return !!(settings.ttsAutoScroll && activeView === 'reader' && TTS.isPlaying() && !TTS.isPaused());
@@ -1276,8 +1412,11 @@
     ttsScroll.el = ve;
     ttsScroll.manual = false;
     ttsScroll.lastRatio = 0;
+    ttsScroll.goal = target;                 // v1.7.3: 진행률 루프가 출발할 기준 목표
+    ttsScroll.pos = target;
   }
   // 음성 진행률(0~1) — 긴 절을 읽는 속도에 맞춰 내린다
+  // v1.7.3: scrollTop 을 바로 점프시키지 않고 목표 위치(goal)·기준 기하·최근 진행률 속도만 갱신하고 rAF 루프를 깨운다
   function ttsScrollOnProgress(ratio) {
     if (!ttsScroll.active || ttsScroll.manual || !ttsScroll.el) return;
     if (!ttsScrollAllowed()) return;
@@ -1288,26 +1427,59 @@
     if (!isFinite(ratio)) return;
     if (ratio < 0) ratio = 0; else if (ratio > 1) ratio = 1;
     ttsScroll.lastRatio = ratio;
-    var f;
-    if (ratio <= TTS_SCROLL_HOLD_START) f = 0;
-    else if (ratio >= TTS_SCROLL_HOLD_END) f = 1;
-    else {
-      var t = (ratio - TTS_SCROLL_HOLD_START) / (TTS_SCROLL_HOLD_END - TTS_SCROLL_HOLD_START);
-      f = t * t * (3 - 2 * t);             // 시작·끝을 완만하게 (S자 감속)
-    }
-    if (f <= 0) return;                      // 처음 8% 는 맨 위에서 머문다 (시작 이동이 끝날 시간도 벌어 준다)
     var b = ttsScrollBounds();
     var rect = ve.getBoundingClientRect();
     var height = rect.height;
-    if (!(height > b.visibleHeight)) return;
+    if (!(height > b.visibleHeight)) return;   // 짧은 절은 진행률로 움직이지 않는다 (v1.6.6 정가운데 유지)
     var maxScroll = height - b.visibleHeight;
     var box = ttsScrollBox();
     var cur = ttsScrollGet(box);
-    // 지금 위치 기준으로 "절 윗부분 = topBound - maxScroll * f" 가 되게 한다 — 어느 위치에서든 스스로 보정된다
-    var target = cur + (rect.top - b.top) + maxScroll * f;
-    target = Math.max(0, Math.min(ttsScrollMaxTop(box), target));
-    if (Math.abs(target - cur) < 0.5) return;
-    ttsScrollSet(box, target, false);
+    // 지금 위치 기준으로 "절 윗줄이 topBound 에 오는 scrollTop" — 스크롤 위치가 어디든 같은 기준점이 나온다
+    var anchorTop = cur + (rect.top - b.top);
+    // 최근 진행률 샘플의 속도(ratio/ms) — 샘플 사이 선형 예측에만 쓴다
+    var now = ttsScrollNow();
+    if (ttsScroll.ratio >= 0 && now > ttsScroll.ratioTs && (now - ttsScroll.ratioTs) <= TTS_SCROLL_RATE_GAP_MS) {
+      var inst = (ratio - ttsScroll.ratio) / (now - ttsScroll.ratioTs);
+      if (inst >= 0 && inst <= TTS_SCROLL_MAX_RATE) ttsScroll.rate = ttsScroll.rate > 0 ? ttsScroll.rate * 0.5 + inst * 0.5 : inst;
+      else ttsScroll.rate = 0;               // 뒤로 탐색·큰 점프(탐색)는 예측하지 않는다
+    } else {
+      ttsScroll.rate = 0;
+    }
+    ttsScroll.ratio = ratio;
+    ttsScroll.ratioTs = now;
+    ttsScroll.anchorTop = anchorTop;
+    ttsScroll.maxScroll = maxScroll;
+    ttsScroll.maxTop = ttsScrollMaxTop(box);
+    var target = ttsScrollTopFor(ratio);
+    ttsScroll.goal = target;
+    if (ttsScrollReducedMotion()) {
+      // 움직임 줄이기 설정: 연속 글라이드 없이 그 위치로 바로 옮긴다
+      ttsScrollHalt();
+      ttsScroll.pos = target;
+      ttsScroll.lastWritten = target;
+      ttsScrollSet(box, target, false);
+      return;
+    }
+    if (!ttsScroll.raf) {
+      // 루프가 멈춰 있었으면 지금 실제 위치에서 다시 출발한다
+      //  - 최근 속도만큼 앞을 내다본 위치(lead)가 지금 위치와 0.6px 미만으로 가깝다면 굳이 다시 켜지 않는다
+      //    (정수 px 로 반올림되는 기기에서 목표의 소수부가 0.5 근처일 때 1px 오르내리기를 막는다)
+      var lead = target;
+      if (ttsScroll.rate > 0) {
+        var rLead = ratio + ttsScroll.rate * TTS_SCROLL_PREDICT_MS * TTS_SCROLL_PREDICT_FACTOR;
+        if (rLead > 1) rLead = 1;
+        if (rLead > ratio) lead = ttsScrollTopFor(rLead);
+      }
+      var gap = ttsScroll.intOnly ? TTS_SCROLL_RESTART_GAP : 0.05;
+      if (Math.abs(lead - cur) < gap && Math.abs(target - cur) < gap) return;
+      ttsScroll.pos = cur;
+      ttsScroll.lastWritten = cur;
+      ttsScroll.accum = 0;
+      ttsScroll.fracChecked = false;
+      ttsScroll.lastTs = 0;
+      ttsScrollHoldBehavior(box);
+      ttsScroll.raf = requestAnimationFrame(ttsScrollFrame);
+    }
   }
   // 진행률 알림이 와도 지금 보고 있는 긴 절이 아닌 다른 절의 늦은 알림은 무시한다
   function ttsScrollOnProgressForVerse(ratio, info) {
@@ -1320,7 +1492,7 @@
     var box = $('reader-scroll');
     if (!box || !box.addEventListener) return;
     function yieldByUser() {
-      if (ttsScroll.active && !ttsScroll.manual) ttsScroll.manual = true;
+      if (ttsScroll.active && !ttsScroll.manual) { ttsScroll.manual = true; ttsScrollHalt(); }   // v1.7.3: rAF 도 즉시 끊는다
     }
     try { box.addEventListener('touchstart', yieldByUser, { passive: true }); } catch (e) { box.addEventListener('touchstart', yieldByUser, false); }
     try { box.addEventListener('wheel', yieldByUser, { passive: true }); } catch (e) { box.addEventListener('wheel', yieldByUser, false); }
@@ -1347,6 +1519,7 @@
       onState: function () {
         updateTtsBar();
         if (!TTS.isPlaying()) ttsScrollReset();   // v1.6.4: 정지되면 진행률 스크롤 상태도 정리
+        else if (TTS.isPaused()) ttsScrollHalt(); // v1.7.3: 일시정지 → 진행 중인 rAF 글라이드 즉시 중단
         immersiveSync();                          // v1.7.1: 재생·재개 → 하단 메뉴 숨김 · 일시정지·정지 → 보임
       },
       onVoices: function () { refreshVoiceSelect(); },
@@ -1862,6 +2035,7 @@
   }
   // 오버레이(절 시트·설정·번역본·글꼴)가 열리면 즉시 보인다 · 닫혀도 실행 중이면 5초 뒤 다시 숨긴다
   function immersiveOverlayOpened() {
+    ttsScrollHalt();   // v1.7.3: 오버레이가 열리면 진행 중인 rAF 글라이드를 즉시 멈춘다 (닫힌 뒤 다음 진행률 알림에서 다시 이어 간다)
     immersiveShow();
   }
   function immersiveOverlayClosed() {
@@ -3862,6 +4036,7 @@
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'hidden') {
         memoDraftFlush();
+        ttsScrollHalt();   // v1.7.3: 화면이 숨으면 진행 중인 rAF 글라이드를 즉시 끊는다 (돌아오면 다음 진행률 알림에서 다시 켠다)
         asWakeRelease();   // v1.6.7: 숨김 때 OS 가 해제하므로 참조를 비워 두고, 다시 보일 때 재요청한다
         return;
       }
