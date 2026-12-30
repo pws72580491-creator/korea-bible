@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.7.0 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.7.1 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.7.0';
+  var APP_VERSION = '1.7.1';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', sage: '#eef2ec', dark: '#12151b', espresso: '#1e1a16' };
@@ -558,6 +558,7 @@
   function showView(name) {
     if (!VIEW_TITLES[name] && name !== 'reader') name = 'reader';
     if (name !== 'reader' && autoScroll.active) stopAutoScroll();
+    if (name !== 'reader') immersiveShow();   // v1.7.1: 읽기 탭을 벗어나면 하단 메뉴를 항상 보인다
     var prevView = activeView;
     activeView = name;
     document.body.classList.toggle('reading-view', name === 'reader');
@@ -582,6 +583,9 @@
           if (tve) { tve.classList.add('tts-current'); ttsScrollOnVerse(tve, tcur.index); }
         }
       }
+      // v1.7.1: 듣기·자동 스크롤 중 읽기 탭으로 돌아오면 하단 메뉴를 먼저 보여 주고 5초 뒤 다시 숨긴다 (실행 중이 아니면 그대로 보인다)
+      immersiveShow();
+      immersiveArmRehide();
     }
     updateAppbar();
   }
@@ -926,6 +930,7 @@
     sheetNoteDirty = restored;
     updateSheetUI();
     $('verse-sheet').hidden = false;
+    immersiveOverlayOpened();   // v1.7.1: 오버레이가 열리면 하단 메뉴를 보이고 재숨김 타이머를 취소한다
     pushOverlayHistory();
   }
 
@@ -971,6 +976,7 @@
     selectedVerse = 0;
     sheetCtx = { b: 0, c: 0, v: 0 };
     releaseOverlayHistory();
+    immersiveOverlayClosed();   // v1.7.1: 닫은 뒤에도 실행 중이면 5초 보인 뒤 다시 숨긴다
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -1200,7 +1206,15 @@
     try { box.scrollTop = top; } catch (e) {}
     try { box.style.scrollBehavior = prev == null ? '' : prev; } catch (e) {}
   }
+  // v1.7.1: 안전 영역(홈 인디케이터 등) 아래 여백(px) — :root 의 --safe-b(env(safe-area-inset-bottom)) 값을 읽는다
+  function safeAreaBottom() {
+    try {
+      var n = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-b'));
+      return isFinite(n) && n > 0 ? n : 0;
+    } catch (e) { return 0; }
+  }
   // 읽기 영역의 보이는 경계 — 상단 앱바(+진행 막대) 아래 ~ 듣기 바(#tts-bar, 없으면 하단 내비) 위
+  // v1.7.1: 몰입 모드(하단 메뉴가 숨겨진 동안)에는 화면 맨 아래(안전 영역 위 16px)까지 읽기 영역으로 쓴다
   function ttsScrollBounds() {
     var top = 0;
     var appbar = $('appbar');
@@ -1208,12 +1222,18 @@
     var pl = document.querySelector('.progress-line');
     if (pl) { var pr = pl.getBoundingClientRect(); if (pr.height > 0 && pr.bottom > top) top = pr.bottom; }
     top += TTS_SCROLL_TOP_MARGIN;
-    var bottom = window.innerHeight || document.documentElement.clientHeight || 844;
-    var nav = $('bottom-nav');
-    if (nav) { var nr = nav.getBoundingClientRect(); if (nr.height > 0 && nr.top < bottom) bottom = nr.top; }
-    var bar = $('tts-bar');
-    if (bar && !bar.hidden) { var br = bar.getBoundingClientRect(); if (br.height > 0 && br.top < bottom) bottom = br.top; }
-    bottom -= TTS_SCROLL_BOTTOM_MARGIN;
+    var vh = window.innerHeight || document.documentElement.clientHeight || 844;
+    var bottom;
+    if (immersiveIsHidden()) {
+      bottom = vh - safeAreaBottom() - IMMERSIVE_BOTTOM_MARGIN;
+    } else {
+      bottom = vh;
+      var nav = $('bottom-nav');
+      if (nav) { var nr = nav.getBoundingClientRect(); if (nr.height > 0 && nr.top < bottom) bottom = nr.top; }
+      var bar = $('tts-bar');
+      if (bar && !bar.hidden) { var br = bar.getBoundingClientRect(); if (br.height > 0 && br.top < bottom) bottom = br.top; }
+      bottom -= TTS_SCROLL_BOTTOM_MARGIN;
+    }
     return { top: top, bottom: bottom, visibleHeight: Math.max(80, bottom - top) };
   }
   function ttsScrollOverlayOpen() {
@@ -1327,6 +1347,7 @@
       onState: function () {
         updateTtsBar();
         if (!TTS.isPlaying()) ttsScrollReset();   // v1.6.4: 정지되면 진행률 스크롤 상태도 정리
+        immersiveSync();                          // v1.7.1: 재생·재개 → 하단 메뉴 숨김 · 일시정지·정지 → 보임
       },
       onVoices: function () { refreshVoiceSelect(); },
       onUsage: function () { refreshGoogleUsageUI(); },
@@ -1485,6 +1506,7 @@
     if (bar) bar.hidden = !active;
     var fab = $('as-fab');
     if (fab) fab.hidden = active;
+    immersiveSync();   // v1.7.1: 자동 스크롤 실행 중(!paused) → 하단 메뉴 숨김 · 일시정지·정지 → 보임
     if (!active) return;
     var paused = autoScroll.paused;
     var titleEl = $('as-title'), subEl = $('as-sub');
@@ -1752,6 +1774,7 @@
     if (bar) bar.hidden = true;
     var fab = $('as-fab');
     if (fab) fab.hidden = false;
+    immersiveSync();   // v1.7.1: 자동 스크롤 정지 → 하단 메뉴 보임
   }
 
   function stepAutoScrollSpeed(dir) {
@@ -1762,6 +1785,100 @@
     saveSettings();
     updateAutoScrollUI();
     toast('자동 스크롤 속도 ' + asSpeedLabel(v));
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // v1.7.1: 몰입 모드 — 자동 읽기(TTS)·자동 스크롤 중 하단 메뉴 자동 숨김
+  //  · 실행 중이면 body.reading-view.immersive-chrome 으로 #bottom-nav·#tts-bar·#as-bar·#tts-fab·#as-fab 를
+  //    부드럽게 내려 숨긴다 (상단 앱바는 그대로 — 책·장·번역본·Aa 는 읽을 수 있게 남는다)
+  //  · 숨김 상태에서 읽기 영역을 누르면 하단 컨트롤이 바로 나타나고, 그 첫 터치는 메뉴를 드러내는 데만 쓴다
+  //    (절 강조·묵상 메모 시트가 실수로 열리지 않는다). 메뉴가 보인 뒤에는 평소처럼 절을 누르면 시트가 열린다.
+  //  · 메뉴를 드러낸 뒤에도 실행 중이면 5초 뒤 다시 숨기며, 하단 메뉴·바 안을 누르는 동안에는 5초를 다시 센다
+  //  · 일시정지·정지·끝, 오버레이(절 시트·설정·번역본·글꼴) 열림, 다른 탭으로 이동하면 항상 메뉴를 보인다
+  //  · 읽기 탭을 벗어난 뒤에는 CSS 범위(body.reading-view)와 이 상태가 함께 막아 다른 탭에서는 늘 하단 메뉴가 보인다
+  // ══════════════════════════════════════════════════════════════════
+  var IMMERSIVE_REHIDE_MS = 5000;        // 메뉴를 드러낸 뒤 다시 숨기기까지
+  var IMMERSIVE_BOTTOM_MARGIN = 16;      // 하단 메뉴가 없을 때 읽기 영역 아래 숨 쉴 여백(px)
+  var immersive = { hidden: false, timer: 0 };
+
+  // 자동 읽기(재생 중 · 일시정지 아님) 또는 자동 스크롤(실행 중 · 일시정지 아님)이 읽기 화면에서 돌고 있는가
+  function immersiveRunning() {
+    if (activeView !== 'reader') return false;
+    if (TTS.isPlaying() && !TTS.isPaused()) return true;
+    if (autoScroll.active && !autoScroll.paused) return true;
+    return false;
+  }
+  function immersiveIsHidden() {
+    return immersive.hidden && activeView === 'reader' && document.body.classList.contains('immersive-chrome');
+  }
+  function immersiveClearTimer() {
+    if (immersive.timer) { clearTimeout(immersive.timer); immersive.timer = 0; }
+  }
+  // 하단 메뉴 보이기 — 재숨김 타이머도 함께 취소한다
+  function immersiveShow() {
+    immersiveClearTimer();
+    if (!immersive.hidden && !document.body.classList.contains('immersive-chrome')) return;
+    immersive.hidden = false;
+    document.body.classList.remove('immersive-chrome');
+  }
+  // 하단 메뉴 숨기기 — 실행 중이고 오버레이가 없을 때만
+  function immersiveHideNow() {
+    if (!immersiveRunning() || ttsScrollOverlayOpen()) { immersiveShow(); return; }
+    immersiveClearTimer();
+    immersive.hidden = true;
+    document.body.classList.add('immersive-chrome');
+  }
+  // 메뉴가 보이는 동안(드러낸 직후) 실행 중이면 5초 뒤 다시 숨긴다
+  function immersiveArmRehide() {
+    immersiveClearTimer();
+    if (immersive.hidden || !immersiveRunning() || ttsScrollOverlayOpen()) return;
+    immersive.timer = setTimeout(function () {
+      immersive.timer = 0;
+      if (!immersiveRunning() || ttsScrollOverlayOpen()) return;   // 그 사이 멈췄거나 오버레이가 열렸으면 그대로 보인다
+      immersive.hidden = true;
+      document.body.classList.add('immersive-chrome');
+    }, IMMERSIVE_REHIDE_MS);
+  }
+  // 상태가 바뀔 때(시작·재개·일시정지·정지·탭 전환) — 실행 중이면 숨기고 아니면 보인다
+  function immersiveSync() {
+    if (!immersiveRunning() || ttsScrollOverlayOpen()) { immersiveShow(); return; }
+    if (immersive.timer) return;      // 사용자가 방금 드러낸 메뉴 — 재숨김 5초가 도는 동안은 그대로 둔다
+    immersiveHideNow();
+  }
+  // 사용자가 읽기 영역을 눌렀을 때: 숨김 상태면 메뉴를 드러내고 true(그 첫 터치는 메뉴만 보여 준다)
+  function immersiveReveal() {
+    if (!immersiveIsHidden()) return false;
+    immersiveShow();
+    // v1.7.1: 메뉴를 드러내는 데 쓴 터치는 스크롤 손짓이 아니므로, 방금 pointerdown 이 멈춰 둔 긴 절 진행률 따라가기(ttsScroll.manual)를 풀어 준다.
+    //          그러면 다음 진행률 알림부터 좁아진 보이는 영역(듣기 바 위)에 맞게 긴 절 아랫부분이 다시 맞추져 듣기 바에 가리지 않는다.
+    if (ttsScroll.active && ttsScroll.manual) ttsScroll.manual = false;
+    immersiveArmRehide();
+    return true;
+  }
+  // 하단 메뉴·바 안을 누르는 동안에는 재숨김 5초를 다시 센다
+  function immersiveInteraction() {
+    if (!immersiveRunning() || ttsScrollOverlayOpen()) return;
+    if (immersive.timer) immersiveArmRehide();
+  }
+  // 오버레이(절 시트·설정·번역본·글꼴)가 열리면 즉시 보인다 · 닫혀도 실행 중이면 5초 뒤 다시 숨긴다
+  function immersiveOverlayOpened() {
+    immersiveShow();
+  }
+  function immersiveOverlayClosed() {
+    immersiveShow();
+    immersiveArmRehide();
+  }
+  // 읽기 영역 캡처 단계 — 숨김 상태의 첫 터치는 하단 메뉴를 드러내는 데만 쓰고 절 시트로 보내지 않는다
+  //  (장 끝의 이전/다음·듣기·읽음 버튼은 예외로 그대로 동작). 드래그·스와이프는 click 이 나오지 않으므로 그대로 스크롤·장 넘김된다.
+  function onReaderTapForImmersive(e) {
+    if (!immersiveIsHidden()) return;
+    var t = e.target;
+    var foot = (t && t.closest) ? t.closest('.chapter-foot') : null;
+    if (foot) { immersiveReveal(); return; }
+    if (e.preventDefault) e.preventDefault();
+    if (e.stopPropagation) e.stopPropagation();
+    if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+    immersiveReveal();
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -2543,9 +2660,10 @@
       list.appendChild(it);
     });
     $('trans-modal').hidden = false;
+    immersiveOverlayOpened();
     pushOverlayHistory();
   }
-  function closeTransModal() { $('trans-modal').hidden = true; releaseOverlayHistory(); }
+  function closeTransModal() { $('trans-modal').hidden = true; releaseOverlayHistory(); immersiveOverlayClosed(); }
 
   function readFileText(file) {
     return new Promise(function (resolve, reject) {
@@ -3043,21 +3161,23 @@
     renderCustomList();
     $('st-import-result').hidden = true;
     $('settings-modal').hidden = false;
+    immersiveOverlayOpened();
     var sheet = $('settings-modal').querySelector('.sheet');
     if (sheet) sheet.scrollTop = 0;
     pushOverlayHistory();
   }
-  function closeSettings() { $('settings-modal').hidden = true; releaseOverlayHistory(); }
+  function closeSettings() { $('settings-modal').hidden = true; releaseOverlayHistory(); immersiveOverlayClosed(); }
 
   // 읽기 화면 아래 「글꼴」 빠른 선택 시트 (v1.5.0)
   function openFontSheet() {
     syncFontUI();
     $('font-modal').hidden = false;
+    immersiveOverlayOpened();
     var sheet = $('font-modal').querySelector('.sheet');
     if (sheet) sheet.scrollTop = 0;
     pushOverlayHistory();
   }
-  function closeFontSheet() { $('font-modal').hidden = true; releaseOverlayHistory(); }
+  function closeFontSheet() { $('font-modal').hidden = true; releaseOverlayHistory(); immersiveOverlayClosed(); }
 
   // v1.6.9: 오버레이를 열 때 같은 주소의 히스토리 항목(kbOverlay)을 하나 쌓는다 —
   //   앱을 처음 열어 히스토리가 한 항목뿐이어도 Android 뒤로 가기가 앱을 벗어나지 않고 오버레이를 닫는다.
@@ -3376,6 +3496,17 @@
     $('as-stop').addEventListener('click', stopAutoScroll);
     $('as-slower').addEventListener('click', function () { stepAutoScrollSpeed(-1); });
     $('as-faster').addEventListener('click', function () { stepAutoScrollSpeed(1); });
+
+    // v1.7.1: 몰입 모드 — 읽기 영역 첫 터치(캡처 단계)로 하단 메뉴를 드러내고 절 시트로 보내지 않는다 · 하단 메뉴·바 안 누르면 재숨김 5초를 다시 센다
+    $('reader-scroll').addEventListener('click', onReaderTapForImmersive, true);
+    ['bottom-nav', 'tts-bar', 'as-bar', 'tts-fab', 'as-fab'].forEach(function (id) {
+      var node = $(id);
+      if (!node) return;
+      node.addEventListener('pointerdown', immersiveInteraction, true);
+      try { node.addEventListener('touchstart', immersiveInteraction, { passive: true, capture: true }); }
+      catch (e) { node.addEventListener('touchstart', immersiveInteraction, true); }
+      node.addEventListener('click', immersiveInteraction, true);
+    });
     // v1.5.1: 장 끝 10초 대기 중에 위로 스크롤하면 대기를 취소하고 그 위치에서 다시 자동 스크롤
     // v1.5.2: 새 장 시작 대기 중에 아래로 스크롤하면(의미 있는 이동) 대기를 풀고 그 위치에서 자동 스크롤 시작
     $('reader-scroll').addEventListener('scroll', function () {
