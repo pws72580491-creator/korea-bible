@@ -31,7 +31,10 @@
              B9 Google 글자 수 사용량은 유효한 audioContent 를 받은 뒤에만 기록
              B10 visibilitychange 복귀 워치독 — '듣는 중'인데 오디오·요청이 멈춰 있으면 현재 절부터 복구, 외부 일시정지는 paused 로 정확히 표시하고 자동으로 빼앗지 않음
              + 2~3절(최대 3절) 미리 받기(순차) · Google 선요청 실패 시 경계를 기다리지 않고 바로 우회로 이어 받기
-   신구약 성경읽기 v1.6.3 */
+   - v1.6.4: 음성 진행률 콜백 onProgress(ratio 0~1, { index, item, currentTime, duration, engine })
+             · AI 음성(edge·google): 단일 <audio> 의 timeupdate + 재생 중 120ms 진행률 타이머(일시정지·정지·종료·오류·절 전환 시 즉시 중단, duration 이 유한하고 0보다 클 때만)
+             · 기기 내장 음성: utter.onboundary(charIndex/글자수) 또는 200ms 추정 타이머(글자수 ÷ (5.5자/초 × 배속))
+   신구약 성경읽기 v1.6.4 */
 (function (root) {
   'use strict';
 
@@ -250,6 +253,18 @@
   var previewAudio = null;
   var previewUrl = '';
   var previewGen = 0;
+
+  // ── v1.6.4: 음성 진행률 콜백(onProgress) — 긴 절 자동 스크롤 동기화용 ──────
+  var PROGRESS_INTERVAL_MS = 120;        // AI 음성 재생 중 진행률 알림 간격 (timeupdate 보완 — 더 매끄러운 스크롤)
+  var DEVICE_PROGRESS_MS = 200;          // 기기 내장 음성 진행률 알림 간격
+  var DEVICE_CHARS_PER_SEC = 5.5;        // 기기 내장 음성 1.0배속 기준 초당 글자 수 추정 (진행률 안내용)
+  var progressTimer = null;              // AI 음성 진행률 타이머
+  var deviceProgressTimer = null;        // 기기 내장 음성 진행률 타이머
+  var deviceUtter = null;                // 지금 읽고 있는 기기 음성 utterance
+  var deviceBoundarySeen = false;        // 이 절에서 onboundary(charIndex) 가 실제로 왔는지
+  var deviceStartAt = 0;                 // 기기 음성 절 시작 시각 (Date.now)
+  var deviceEstDur = 0;                  // 기기 음성 절 예상 길이(초)
+  var progressLast = { index: -1, ratio: -1 };   // 같은 절·같은 비율의 중복 알림 억제
 
   // ── v1.6.3: 타임아웃·재시도·선버퍼링·워치독 설정 ──────────────────────
   var GOOGLE_TIMEOUT_MS = 9000;          // Google Cloud TTS 요청 1회 제한 (fetch + 응답 본문 파싱까지)
@@ -549,6 +564,32 @@
   }
   function emitError(code) {
     if (handlers.onError) { try { handlers.onError(code); } catch (e) {} }
+  }
+
+  // ── v1.6.4: 음성 진행률(onProgress) ──────────────────
+  function clamp01(r) {
+    r = Number(r);
+    if (!isFinite(r)) return 0;
+    if (r < 0) return 0;
+    if (r > 1) return 1;
+    return r;
+  }
+  // onProgress(ratio, info) — ratio 는 0~1 로 제한, info = { index, item, currentTime, duration, engine }
+  function emitProgress(ratio, info) {
+    if (!handlers.onProgress) return;
+    ratio = clamp01(ratio);
+    if (info && typeof info.index === 'number') {
+      if (progressLast.index === info.index && progressLast.ratio === ratio) return;
+      progressLast.index = info.index;
+      progressLast.ratio = ratio;
+    }
+    try { handlers.onProgress(ratio, info); } catch (e) {}
+  }
+  function stopProgressTimer() {
+    if (progressTimer) { try { clearInterval(progressTimer); } catch (e) {} progressTimer = null; }
+  }
+  function stopDeviceProgressTimer() {
+    if (deviceProgressTimer) { try { clearInterval(deviceProgressTimer); } catch (e) {} deviceProgressTimer = null; }
   }
 
   // ── WakeLock ────────────────────────────────────────────────────────
@@ -933,7 +974,8 @@
   // ── <audio> 수명 주기 (v1.6.3 B3 · B5 · B6) ─────────────────────────
   function detachAudioHandlers(a) {
     if (!a) return;
-    try { a.onended = null; a.onerror = null; a.onplaying = null; a.onplay = null; a.onpause = null; } catch (e) {}
+    stopProgressTimer();
+    try { a.onended = null; a.onerror = null; a.onplaying = null; a.onplay = null; a.onpause = null; a.ontimeupdate = null; } catch (e) {}
   }
   // 단일 <audio> 를 처음 한 번만 만들어 문서에 붙여 둔다 — 절마다 새로 만들지 않아 디코더·미디어 세션이 절 경계에서 끊기지 않는다
   function getAudioEl() {
@@ -966,6 +1008,7 @@
   }
 
   function stopAudio() {
+    stopProgressTimer();   // v1.6.4: 진행률 타이머 정리
     var a = audio || audioEl;
     if (a) {
       detachAudioHandlers(a);
@@ -1148,6 +1191,24 @@
     // 같은 세대에서 이미 재생 오류 후 새로 받아 온 음성이면 다시 한 번 더 새로 받지 않는다 (B6)
     var errRetried = (lastPlayErrorRetry.gen === myGen && lastPlayErrorRetry.idx === i);
     function live() { return myGen === gen && playing && audio === a && audioVerse === i; }
+    // v1.6.4: 현재 <audio> 재생 위치를 진행률로 알린다 — duration 이 0·NaN·Infinity 이면 알리지 않는다
+    function emitAudioProgress() {
+      if (!live() || paused) return;
+      var d = Number(a.duration);
+      if (!isFinite(d) || d <= 0) return;
+      var ct = Number(a.currentTime);
+      if (!isFinite(ct) || ct < 0) ct = 0;
+      emitProgress(ct / d, { index: i, item: item, currentTime: ct, duration: d, engine: effectiveEngine() });
+    }
+    // v1.6.4: 재생 중에는 120ms 마다 한 번 더 알린다 (timeupdate 는 초당 4회 정도라 스크롤이 끊겨 보임).
+    //          일시정지·정지·종료·오류·절 전환이 되면 live() 검사로 즉시 멈춘다.
+    function startProgressTimer() {
+      if (progressTimer) return;
+      progressTimer = setInterval(function () {
+        if (!live() || paused) { stopProgressTimer(); return; }
+        emitAudioProgress();
+      }, PROGRESS_INTERVAL_MS);
+    }
     function markStart() {
       if (!live()) return;
       if (paused) {
@@ -1155,6 +1216,7 @@
         if (a.ended) return;
         paused = false;
         acquireWake();
+        startProgressTimer();
         if (!started) {
           started = true;
           errStreak = 0;
@@ -1167,7 +1229,7 @@
         emit();
         return;
       }
-      if (started) return;
+      if (started) { startProgressTimer(); return; }
       started = true;
       errStreak = 0;
       markPlayed(i);   // v1.5.6: 이번 듣기에서 실제로 재생한 절로 기록
@@ -1175,6 +1237,7 @@
       updateMediaMetadata(item, i);
       syncMediaSession();
       emit();
+      startProgressTimer();
       if (handlers.onVerse) { try { handlers.onVerse(i, item); } catch (e) {} }
     }
     // v1.6.3 (B5): play() 가 재시도 후에도 거부(자동재생·포커스 차단 등) → '듣는 중'으로 보이지 않게 실제 상태를 일시정지로 맞춘다.
@@ -1210,8 +1273,14 @@
     }
     a.onplaying = markStart;
     a.onplay = markStart;
+    // v1.6.4: timeupdate — 재생 위치가 움직일 때마다 진행률을 알린다 (live() 와 paused 를 확인)
+    a.ontimeupdate = function () {
+      if (!live() || paused) return;
+      emitAudioProgress();
+    };
     a.onpause = function () {
       // v1.5.4: OS/백그라운드/알림/오디오 포커스 상실로 외부에서 일시정지된 경우 UI 상태를 맞춘다
+      stopProgressTimer();   // v1.6.4: 일시정지되면 진행률 타이머도 바로 멈춘다
       if (!live() || paused || a.ended) return;
       paused = true;
       releaseWake();
@@ -1220,6 +1289,7 @@
     };
     a.onended = function () {
       if (myGen !== gen || audio !== a || audioVerse !== i) return;
+      stopProgressTimer();   // v1.6.4: 절이 끝나면 진행률 타이머를 바로 멈춘다
       // 이미 다음 절(idx+1)을 받으러 들어간 상태에서 ended 가 또 들어오면 두 번 넘어가지 않는다
       if (pending && pending.gen === gen && pending.i === i + 1) return;
       pending = null;
@@ -1229,6 +1299,7 @@
     };
     a.onerror = function () {
       if (myGen !== gen || audio !== a || audioVerse !== i) return;
+      stopProgressTimer();   // v1.6.4: 재생 오류가 나면 진행률 타이머를 멈춘다
       // v1.6.3 (B6): 재생 오류가 난 음성은 캐시에서 지우고, 같은 절을 한 번 새로 받아 다시 시도한다
       var badKey = key || '';
       if (badKey) evictCacheKey(badKey);
@@ -1244,6 +1315,9 @@
 
   // ── 기기 내장: 본문 읽기 ─────────────────────────────────────────────
   function speakFrom(i) {
+    stopDeviceProgressTimer();   // v1.6.4: 절이 바뀌면 이전 절의 진행률 타이머를 멈춘다
+    deviceUtter = null;
+    deviceBoundarySeen = false;
     if (!playing || paused) return;
     if (i >= items.length) {
       playing = false; paused = false; idx = -1;
@@ -1255,21 +1329,53 @@
     idx = i;
     var myGen = gen;
     var text = items[i].text;
+    var textLen = Math.max(1, String(text || '').length);
+    var item = items[i];
     try {
       var u = makeUtterance(text, selectedVoiceURI, rate);
+      deviceUtter = u;
+      function deviceLive() { return myGen === gen && playing && !paused && deviceUtter === u; }
+      function emitDeviceProgress(ratio, elapsedSec) {
+        emitProgress(ratio, { index: i, item: item, currentTime: elapsedSec, duration: deviceEstDur, engine: 'device' });
+      }
+      // v1.6.4: 기기 음성은 실제 duration 이 없다 — 재생 배속과 글자 수로 예상 길이를 계산해 진행률을 추정한다.
+      //          onboundary(charIndex) 가 오면 그쪽이 우선이고 이 추정 타이머는 바로 멈춘다.
+      function startDeviceTimer() {
+        stopDeviceProgressTimer();
+        deviceEstDur = Math.max(1, textLen / (DEVICE_CHARS_PER_SEC * clampRate(rate)));
+        deviceStartAt = Date.now();
+        deviceProgressTimer = setInterval(function () {
+          if (!deviceLive() || deviceBoundarySeen) { stopDeviceProgressTimer(); return; }
+          var elapsed = Math.max(0, (Date.now() - deviceStartAt) / 1000);
+          emitDeviceProgress(Math.min(0.98, elapsed / deviceEstDur), elapsed);
+        }, DEVICE_PROGRESS_MS);
+      }
       u.onstart = function () {
         if (myGen !== gen) return;
         errStreak = 0;
         markPlayed(i);   // v1.5.6: 이번 듣기에서 실제로 재생한 절로 기록
         noteResume(items[i]);
         emit();
+        startDeviceTimer();   // v1.6.4: 절 시작부터 진행률 알림
         if (handlers.onVerse) { try { handlers.onVerse(i, items[i]); } catch (e) {} }
       };
+      // v1.6.4: 단어 경계 이벤트가 오면 charIndex / 글자수 로 실제 진행률을 알린다
+      u.onboundary = function (ev) {
+        if (!deviceLive()) return;
+        var ci = ev && typeof ev.charIndex === 'number' && isFinite(ev.charIndex) ? ev.charIndex : 0;
+        deviceBoundarySeen = true;
+        stopDeviceProgressTimer();
+        var ratio = ci / textLen;
+        if (!(deviceEstDur > 0)) deviceEstDur = Math.max(1, textLen / (DEVICE_CHARS_PER_SEC * clampRate(rate)));
+        emitDeviceProgress(ratio, deviceEstDur * clamp01(ratio));
+      };
       u.onend = function () {
+        if (deviceUtter === u) { stopDeviceProgressTimer(); deviceUtter = null; }
         if (myGen !== gen || !playing || paused) return;
         speakFrom(i + 1);
       };
       u.onerror = function (ev) {
+        if (deviceUtter === u) { stopDeviceProgressTimer(); deviceUtter = null; }
         if (myGen !== gen || !playing || paused) return;
         var err = ev && ev.error ? ev.error : 'error';
         if (err === 'interrupted' || err === 'canceled') return;
@@ -1286,6 +1392,7 @@
       synth.speak(u);
       emit();
     } catch (e) {
+      stopDeviceProgressTimer();
       stop();
       emitError(String(e && e.message || e));
     }
@@ -1316,6 +1423,7 @@
     //              장이 바뀔 때마다 Google 을 다시 시도해 503→우회·안내 토스트를 반복하지 않게. 수동으로 듣기를 시작할 때만 해제.
     if (!opts.keepSessionFallback) clearGoogleSessionFallback();
     played = {}; playedCount = 0; runTotal = items.length; lastRun = null;
+    progressLast.index = -1; progressLast.ratio = -1;   // v1.6.4: 새 듣기에서 진행률 중복 억제 초기화
     acquireWake();
     gen++;
     var myGen = gen;
@@ -1359,6 +1467,11 @@
   function stopSilent() {
     gen++;
     previewUtter = null;
+    stopProgressTimer();        // v1.6.4: 진행률 타이머 정리
+    stopDeviceProgressTimer();
+    deviceUtter = null;
+    deviceBoundarySeen = false;
+    progressLast.index = -1; progressLast.ratio = -1;
     abortAllRequests();     // v1.6.3 (B1): 진행 중인 요청·재시도 백오프를 실제로 끊는다 (err.code='aborted' → 우회·재시도 없음)
     clearPrefetch();        // v1.6.3: 앞으로 받아 두던 3절 선요청도 버린다
     pending = null;
@@ -1381,10 +1494,13 @@
     paused = true;
     if (isCloud()) {
       if (audio) { try { audio.pause(); } catch (e) {} }
+      stopProgressTimer();   // v1.6.4: 일시정지하면 진행률 타이머를 바로 멈춘다
       // 진행 중인 합성 요청은 paused 검사에서 재생되지 않는다
     } else {
       gen++;
       previewUtter = null;
+      stopDeviceProgressTimer();   // v1.6.4
+      deviceUtter = null;
       try { synth.cancel(); } catch (e) {}
     }
     releaseWake();

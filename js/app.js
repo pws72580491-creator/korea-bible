@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.6.3 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.6.4 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.6.3';
+  var APP_VERSION = '1.6.4';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -542,6 +542,7 @@
 
   function renderReader(opts) {
     opts = opts || {};
+    ttsScrollReset();   // v1.6.4: 절 요소를 새로 그리므로 진행률 스크롤 상태를 정리한다
     var b = current.b, c = current.c;
     var article = $('reader');
     article.textContent = '';
@@ -906,6 +907,7 @@
       TTS.stop();
     }
     ttsPos = null;
+    ttsScrollReset();   // v1.6.4
     updateTtsBar();
   }
 
@@ -973,6 +975,166 @@
     updateListenButtons();
   }
 
+  // ══════════════════════════════════════════════════════════════════
+  // v1.6.4: 긴 절 — 음성 진행률에 맞춰 부드럽게 내리기
+  //  - 화면(읽기 영역)보다 긴 절은 맨 윗부분을 상단 앱바 아래(topBound)에 맞춰 시작하고,
+  //    음성 진행률(0~1)에 따라 절 아랫부분이 듣기 바(#tts-bar) 위에 드러날 때까지 화면을 내린다.
+  //  - 진행률 0~8% 는 맨 위에서 머물고, 8%~88% 구간에서 부드럽게(완만한 S자) 내리며, 88%~100% 는 맨 아래에서 머문다.
+  //  - 화면보다 짧은 절은 기존처럼 가운데 정렬(scrollIntoView center)만 하고 진행률로 움직이지 않는다.
+  //  - 듣는 동안 사용자가 직접 스크롤하면(터치·휠·포인터) 그 절에서는 자동 스크롤을 멈추고 다음 절에서 다시 켠다.
+  //  - 설정.ttsAutoScroll OFF · 일시정지 · 읽기 화면이 아닐 때는 움직이지 않는다.
+  // ══════════════════════════════════════════════════════════════════
+  var TTS_SCROLL_TOP_MARGIN = 14;        // 상단 앱바 아래 숨 쉴 여백(px)
+  var TTS_SCROLL_BOTTOM_MARGIN = 14;     // 듣기 바·하단 내비 위 숨 쉴 여백(px)
+  var TTS_SCROLL_HOLD_START = 0.08;      // 진행률 0~8%: 맨 위에서 머문다
+  var TTS_SCROLL_HOLD_END = 0.88;        // 진행률 88%~100%: 맨 아래에서 머문다
+  var ttsScroll = { active: false, verse: -1, el: null, manual: false, lastRatio: -1 };
+
+  function ttsScrollBox() {
+    var box = $('reader-scroll');
+    if (box) return box;
+    return document.scrollingElement || document.documentElement;
+  }
+  function ttsScrollIsDoc(box) {
+    return box === document.scrollingElement || box === document.documentElement || box === document.body;
+  }
+  function ttsScrollGet(box) {
+    return ttsScrollIsDoc(box) ? (window.pageYOffset || document.documentElement.scrollTop || 0) : (box.scrollTop || 0);
+  }
+  function ttsScrollMaxTop(box) {
+    if (ttsScrollIsDoc(box)) {
+      var doc = document.documentElement || document.body;
+      var vh = window.innerHeight || doc.clientHeight || 0;
+      return Math.max(0, (doc.scrollHeight || 0) - vh);
+    }
+    return Math.max(0, (box.scrollHeight || 0) - (box.clientHeight || 0));
+  }
+  function ttsScrollSet(box, top, smooth) {
+    top = Math.max(0, Math.round(top));
+    if (smooth) {
+      try {
+        if (typeof box.scrollTo === 'function') box.scrollTo({ top: top, behavior: 'smooth' });
+        else if (ttsScrollIsDoc(box)) window.scrollTo(0, top);
+        else box.scrollTop = top;
+      } catch (e) {
+        try { if (ttsScrollIsDoc(box)) window.scrollTo(0, top); else box.scrollTop = top; } catch (e2) {}
+      }
+      return;
+    }
+    if (ttsScrollIsDoc(box)) {
+      try { window.scrollTo({ top: top, behavior: 'instant' }); }
+      catch (e) { try { window.scrollTo(0, top); } catch (e2) {} }
+      return;
+    }
+    // .reader-scroll 에는 CSS scroll-behavior:smooth 가 걸려 있다 — 진행률을 따라가는 동안에는 잠시 꺼서
+    // 브라우저의 부드러운 스크롤 애니메이션 큐와 싸우지 않고 즉시 그 위치에 맞춘다.
+    var prev = null;
+    try { prev = box.style.scrollBehavior; box.style.scrollBehavior = 'auto'; } catch (e) {}
+    try { box.scrollTop = top; } catch (e) {}
+    try { box.style.scrollBehavior = prev == null ? '' : prev; } catch (e) {}
+  }
+  // 읽기 영역의 보이는 경계 — 상단 앱바(+진행 막대) 아래 ~ 듣기 바(#tts-bar, 없으면 하단 내비) 위
+  function ttsScrollBounds() {
+    var top = 0;
+    var appbar = $('appbar');
+    if (appbar) { var ar = appbar.getBoundingClientRect(); if (ar.height > 0) top = ar.bottom; }
+    var pl = document.querySelector('.progress-line');
+    if (pl) { var pr = pl.getBoundingClientRect(); if (pr.height > 0 && pr.bottom > top) top = pr.bottom; }
+    top += TTS_SCROLL_TOP_MARGIN;
+    var bottom = window.innerHeight || document.documentElement.clientHeight || 844;
+    var nav = $('bottom-nav');
+    if (nav) { var nr = nav.getBoundingClientRect(); if (nr.height > 0 && nr.top < bottom) bottom = nr.top; }
+    var bar = $('tts-bar');
+    if (bar && !bar.hidden) { var br = bar.getBoundingClientRect(); if (br.height > 0 && br.top < bottom) bottom = br.top; }
+    bottom -= TTS_SCROLL_BOTTOM_MARGIN;
+    return { top: top, bottom: bottom, visibleHeight: Math.max(80, bottom - top) };
+  }
+  function ttsScrollOverlayOpen() {
+    try { return !!document.querySelector('.overlay:not([hidden])'); } catch (e) { return false; }
+  }
+  function ttsScrollReset() {
+    ttsScroll.active = false;
+    ttsScroll.verse = -1;
+    ttsScroll.el = null;
+    ttsScroll.manual = false;
+    ttsScroll.lastRatio = -1;
+  }
+  function ttsScrollAllowed() {
+    return !!(settings.ttsAutoScroll && activeView === 'reader' && TTS.isPlaying() && !TTS.isPaused());
+  }
+  // 절이 시작될 때(onVerse) — 긴 절이면 맨 윗부분을 topBound 에 맞추고, 짧은 절이면 기존처럼 가운데로
+  function ttsScrollOnVerse(ve, i) {
+    ttsScrollReset();
+    if (!ve || !settings.ttsAutoScroll || activeView !== 'reader') return;
+    var b = ttsScrollBounds();
+    var rect = ve.getBoundingClientRect();
+    var height = rect.height;
+    if (!(height > b.visibleHeight)) {
+      // v1.6.4 이전과 같은 동작 — 화면보다 짧은 절은 가운데로 부드럽게 (진행률로는 움직이지 않는다)
+      try { ve.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { try { ve.scrollIntoView(); } catch (e2) {} }
+      return;
+    }
+    var box = ttsScrollBox();
+    var cur = ttsScrollGet(box);
+    var target = cur + (rect.top - b.top);   // 절의 맨 윗줄이 topBound 에 오도록 (가운데 정렬은 위·아래를 모두 잘라 낸다)
+    target = Math.max(0, Math.min(ttsScrollMaxTop(box), target));
+    ttsScrollSet(box, target, true);         // 절이 바뀐 처음 이동만 부드럽게
+    ttsScroll.active = true;
+    ttsScroll.verse = i;
+    ttsScroll.el = ve;
+    ttsScroll.manual = false;
+    ttsScroll.lastRatio = 0;
+  }
+  // 음성 진행률(0~1) — 긴 절을 읽는 속도에 맞춰 내린다
+  function ttsScrollOnProgress(ratio) {
+    if (!ttsScroll.active || ttsScroll.manual || !ttsScroll.el) return;
+    if (!ttsScrollAllowed()) return;
+    if (ttsScrollOverlayOpen()) return;      // 설정·절 시트 등 오버레이가 열려 있으면 움직이지 않는다
+    var ve = ttsScroll.el;
+    if (!ve.isConnected || !ve.parentNode) { ttsScrollReset(); return; }
+    ratio = Number(ratio);
+    if (!isFinite(ratio)) return;
+    if (ratio < 0) ratio = 0; else if (ratio > 1) ratio = 1;
+    ttsScroll.lastRatio = ratio;
+    var f;
+    if (ratio <= TTS_SCROLL_HOLD_START) f = 0;
+    else if (ratio >= TTS_SCROLL_HOLD_END) f = 1;
+    else {
+      var t = (ratio - TTS_SCROLL_HOLD_START) / (TTS_SCROLL_HOLD_END - TTS_SCROLL_HOLD_START);
+      f = t * t * (3 - 2 * t);             // 시작·끝을 완만하게 (S자 감속)
+    }
+    if (f <= 0) return;                      // 처음 8% 는 맨 위에서 머문다 (시작 이동이 끝날 시간도 벌어 준다)
+    var b = ttsScrollBounds();
+    var rect = ve.getBoundingClientRect();
+    var height = rect.height;
+    if (!(height > b.visibleHeight)) return;
+    var maxScroll = height - b.visibleHeight;
+    var box = ttsScrollBox();
+    var cur = ttsScrollGet(box);
+    // 지금 위치 기준으로 "절 윗부분 = topBound - maxScroll * f" 가 되게 한다 — 어느 위치에서든 스스로 보정된다
+    var target = cur + (rect.top - b.top) + maxScroll * f;
+    target = Math.max(0, Math.min(ttsScrollMaxTop(box), target));
+    if (Math.abs(target - cur) < 0.5) return;
+    ttsScrollSet(box, target, false);
+  }
+  // 진행률 알림이 와도 지금 보고 있는 긴 절이 아닌 다른 절의 늦은 알림은 무시한다
+  function ttsScrollOnProgressForVerse(ratio, info) {
+    if (!ttsScroll.active) return;
+    if (info && typeof info.index === 'number' && info.index !== ttsScroll.verse) return;
+    ttsScrollOnProgress(ratio);
+  }
+  // 사용자가 직접 스크롤하려는 손짓(터치·휠·포인터)이 오면 그 절에서는 자동 스크롤을 멈춘다 — 다음 절 onVerse 에서 다시 켜진다
+  function bindTtsScrollYield() {
+    var box = $('reader-scroll');
+    if (!box || !box.addEventListener) return;
+    function yieldByUser() {
+      if (ttsScroll.active && !ttsScroll.manual) ttsScroll.manual = true;
+    }
+    try { box.addEventListener('touchstart', yieldByUser, { passive: true }); } catch (e) { box.addEventListener('touchstart', yieldByUser, false); }
+    try { box.addEventListener('wheel', yieldByUser, { passive: true }); } catch (e) { box.addEventListener('wheel', yieldByUser, false); }
+    try { box.addEventListener('pointerdown', yieldByUser, { passive: true }); } catch (e) { box.addEventListener('pointerdown', yieldByUser, false); }
+  }
+
   function initTts() {
     TTS.init({
       onVerse: function (i, item) {
@@ -982,14 +1144,18 @@
         var ve = document.getElementById('verse-' + ttsPos.b + '-' + ttsPos.c + '-' + item.v);
         if (ve) {
           ve.classList.add('tts-current');
-          // 설정: 듣기 중 현재 읽는 절로 부드럽게 따라가기 (기본 ON)
-          if (settings.ttsAutoScroll && activeView === 'reader') {
-            try { ve.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { ve.scrollIntoView(); }
-          }
         }
-        updateTtsBar();
+        updateTtsBar();   // v1.6.4: 듣기 바를 먼저 보이게 해야 긴 절 스크롤의 보이는 영역(아래 경계)을 정확히 잡는다
+        // v1.6.4: 긴 절은 윗부분을 topBound 에 맞춰 시작하고 음성 진행률을 따라 내린다 (짧은 절은 기존처럼 가운데로)
+        if (ve) ttsScrollOnVerse(ve, i);
+        else ttsScrollReset();
       },
-      onState: function () { updateTtsBar(); },
+      // v1.6.4: 음성 진행률(0~1) — 긴 절이면 읽는 속도에 맞춰 부드럽게 내린다
+      onProgress: function (ratio, info) { ttsScrollOnProgressForVerse(ratio, info); },
+      onState: function () {
+        updateTtsBar();
+        if (!TTS.isPlaying()) ttsScrollReset();   // v1.6.4: 정지되면 진행률 스크롤 상태도 정리
+      },
       onVoices: function () { refreshVoiceSelect(); },
       onUsage: function () { refreshGoogleUsageUI(); },
       onFallback: function (info) {
@@ -3126,6 +3292,7 @@
     TTS.setGoogleVoice(settings.ttsGoogleVoice);
     TTS.setEdgeVoice(settings.ttsEdgeVoice);
     initTts();
+    bindTtsScrollYield();
     bindEvents();
     updateGlobalProgress();
 
