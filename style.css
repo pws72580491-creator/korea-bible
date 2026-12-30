@@ -327,7 +327,12 @@ body.tts-active .view { padding-bottom: calc(var(--nav-h) + 84px + env(safe-area
 }
 .continue-btn .cb-sub { display: block; font-size: 12px; font-weight: 500; opacity: .85; margin-top: 2px; }
 .continue-btn .ico { flex: 0 0 auto; }
-.book-list { display: flex; flex-direction: column; gap: 8px; }
+.book-list { display: flex; flex-direction: column; gap: 8px; touch-action: pan-y; }
+/* v1.6.5: 목차 구약↔신약 좌우 스와이프 전환 슬라이드 (prefers-reduced-motion 에서는 아래 규칙이 animation 을 끈다) */
+@keyframes libSlideFromRight { from { transform: translateX(26px); opacity: .4; } to { transform: translateX(0); opacity: 1; } }
+@keyframes libSlideFromLeft { from { transform: translateX(-26px); opacity: .4; } to { transform: translateX(0); opacity: 1; } }
+.book-list.slide-from-right { animation: libSlideFromRight .22s ease-out; }
+.book-list.slide-from-left { animation: libSlideFromLeft .22s ease-out; }
 .book-item { border: 1px solid var(--border); border-radius: 14px; background: var(--bg-elev); overflow: hidden; }
 .book-row { display: flex; align-items: center; gap: 11px; width: 100%; border: none; background: transparent; padding: 12px 13px; cursor: pointer; color: var(--text); text-align: left; }
 .book-abbr {
