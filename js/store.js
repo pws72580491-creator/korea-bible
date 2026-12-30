@@ -1,5 +1,5 @@
 /* 저장소 계층 — 설정·읽음(장별 횟수·연도별 횟수·날짜별 횟수)·표시·이어 듣기 위치(구약·신약 별도 v1.7.0)·장별 재생 절 누적·Google TTS 월간 사용량(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
-   신구약 성경읽기 v1.7.0 */
+   신구약 성경읽기 v1.7.2 */
 (function (root) {
   'use strict';
 
@@ -24,20 +24,63 @@
     } catch (e) { return null; }
   })();
 
-  function load(key, def) {
+  // v1.7.2: 손상된 저장 데이터 원본 보관 — load(key) 가 JSON.parse 에 실패하면 빈 값으로 넘어가 다음 저장 때 원본을 덮어쓰게 되므로,
+  //   그 전에 원본 문자열을 key + '.corrupt_backup' 에 보관한다(그 키에 이미 보관본이 있으면 덮어쓰지 않음 — 최초 1회 보존).
+  var CORRUPT_BACKUP_SUFFIX = '.corrupt_backup';
+  function rawGet(key) {
+    try { return ls ? ls.getItem(key) : (mem[key] != null ? mem[key] : null); } catch (e) { return null; }
+  }
+  function rawSet(key, value) {
+    try { if (ls) ls.setItem(key, value); else mem[key] = value; return true; } catch (e) { return false; }
+  }
+  function stashCorruptRaw(key, raw) {
     try {
-      var raw = ls ? ls.getItem(key) : (mem[key] != null ? mem[key] : null);
-      if (raw == null) return def;
+      var bk = key + CORRUPT_BACKUP_SUFFIX;
+      var prev = rawGet(bk);
+      if (prev != null && prev !== '') return false;   // 이미 보관본이 있으면 그대로 둔다 (최초 1회만 보관)
+      return rawSet(bk, raw);
+    } catch (e) { return false; }
+  }
+  function load(key, def) {
+    var raw;
+    try {
+      raw = rawGet(key);
+      if (raw == null || raw === '') return def;
       var v = JSON.parse(raw);
       return v == null ? def : v;
-    } catch (e) { return def; }
+    } catch (e) {
+      // JSON 이 깨진 경우: 원본을 key + '.corrupt_backup' 에 보관한 뒤 지금까지처럼 기본값으로 넘어간다
+      if (typeof raw === 'string' && raw !== '') stashCorruptRaw(key, raw);
+      return def;
+    }
   }
   function save(key, value) {
     var raw = JSON.stringify(value);
-    try { if (ls) ls.setItem(key, raw); else mem[key] = raw; return true; } catch (e) { return false; }
+    return rawSet(key, raw);
   }
   function remove(key) {
     try { if (ls) ls.removeItem(key); else delete mem[key]; } catch (e) {}
+  }
+  // v1.7.2: 손상 복구 여부 확인 헬퍼 — kb.read.v1 · kb.marks.v1 등 어떤 키든 key(예: BStore.KEYS.read)로 묻는다
+  function hasCorruptBackup(key) {
+    var v = rawGet(String(key || '') + CORRUPT_BACKUP_SUFFIX);
+    return v != null && v !== '';
+  }
+  function getCorruptBackup(key) {
+    var v = rawGet(String(key || '') + CORRUPT_BACKUP_SUFFIX);
+    return (v != null && v !== '') ? v : null;
+  }
+  function getCorruptBackupKeys() {
+    var out = [];
+    Object.keys(KEYS).forEach(function (name) {
+      var k = KEYS[name];
+      if (hasCorruptBackup(k)) out.push(k);
+    });
+    return out;
+  }
+  function clearCorruptBackup(key) {
+    remove(String(key || '') + CORRUPT_BACKUP_SUFFIX);
+    return true;
   }
 
   // ── 읽음 기록 · 회독/연간 몇 독 (v1.4.0) ──────────────────────────
@@ -628,6 +671,41 @@
     saveTtsResumeState(st);
     return true;
   }
+  // v1.7.2: 백업용 이어 듣기 위치 — 저장 형태와 같은 모양({ byTest: { OT, NT }, book, chapter, verse, ts })으로 돌려준다. 위치가 하나도 없으면 null
+  function getTtsResumeRaw() {
+    var st = loadTtsResumeState();
+    if (!st.g && !st.OT && !st.NT) return null;
+    var obj = { byTest: { OT: st.OT || null, NT: st.NT || null } };
+    if (st.g) { obj.book = st.g.book; obj.chapter = st.g.chapter; obj.verse = st.g.verse; obj.ts = st.g.ts; }
+    return obj;
+  }
+  // v1.7.2: 백업의 ttsResume 을 검증해 현재 위치와 합친다 — 전역·구약·신약 자리마다 더 최근(ts) 쪽을 남긴다.
+  //   잘못된 값(없는 책·장, 약속이 다른 자리 등)은 건너뛰고, 바뀐 것이 없으면 저장하지 않는다.
+  //   돌려주는 값: 이번 복원으로 위치가 바뀌었으면 true.
+  function restoreTtsResumeFromBackup(src) {
+    if (!src || typeof src !== 'object' || Array.isArray(src)) return false;
+    var cur = loadTtsResumeState();
+    var before = JSON.stringify(cur);
+    var g0 = cur.g;   // 병합 전 전역 위치 — 약속별 자리 비교 기준 (아래에서 cur.g 를 바꾸기 전에 비교한다)
+    var incG = normalizeTtsResume(src);
+    var by = (src.byTest && typeof src.byTest === 'object' && !Array.isArray(src.byTest)) ? src.byTest : null;
+    if (by) {
+      ['OT', 'NT'].forEach(function (T) {
+        var inc = normalizeTtsResume(by[T]);
+        if (!inc || testamentOfBook(inc.book) !== T) return;
+        var curEff = cur[T] || (g0 && testamentOfBook(g0.book) === T ? g0 : null);
+        if (!curEff || inc.ts > curEff.ts) cur[T] = inc;
+      });
+    }
+    if (incG && (!g0 || incG.ts > g0.ts)) cur.g = incG;
+    // 전역 위치는 세 자리 중 가장 최근 ts 로 맞춘다
+    var newest = cur.g;
+    ['OT', 'NT'].forEach(function (T) { if (cur[T] && (!newest || cur[T].ts > newest.ts)) newest = cur[T]; });
+    if (newest) cur.g = newest;
+    if (JSON.stringify(cur) === before) return false;
+    saveTtsResumeState(cur);
+    return true;
+  }
 
   // ── 이어 듣기 합산용 — 장별 실제 재생한 절 누적 (v1.6.1) ──────────
   // localStorage kb.ttsPlayed.v1:
@@ -811,6 +889,14 @@
     setTtsResume: setTtsResume,
     clearTtsResume: clearTtsResume,
     testamentOfBook: testamentOfBook,
+    getTtsResumeRaw: getTtsResumeRaw,                    // v1.7.2: 백업 내보내기용 이어 듣기 위치(byTest OT/NT 포함, 없으면 null)
+    restoreTtsResumeFromBackup: restoreTtsResumeFromBackup,   // v1.7.2: 백업의 ttsResume 검증·병합(더 최근 위치 유지)
+    // v1.7.2: 손상된 저장 데이터 원본 보관 — load() 가 JSON.parse 실패 시 key + '.corrupt_backup' 에 최초 1회 보관
+    CORRUPT_BACKUP_SUFFIX: CORRUPT_BACKUP_SUFFIX,
+    hasCorruptBackup: hasCorruptBackup,
+    getCorruptBackup: getCorruptBackup,
+    getCorruptBackupKeys: getCorruptBackupKeys,
+    clearCorruptBackup: clearCorruptBackup,
     // 이어 듣기 합산용 장별 재생 절 누적 (localStorage kb.ttsPlayed.v1, v1.6.1)
     TTS_PLAYED_MAX_CHAPTERS: TTS_PLAYED_MAX_CHAPTERS,
     ttsPlayedGet: ttsPlayedGet,

@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.7.1 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.7.2 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.7.1';
+  var APP_VERSION = '1.7.2';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', sage: '#eef2ec', dark: '#12151b', espresso: '#1e1a16' };
@@ -3227,6 +3227,16 @@
   // ══════════════════════════════════════════════════════════════════
   // 백업 / 복원
   // ══════════════════════════════════════════════════════════════════
+  // v1.7.2: 설치형 앱(네이티브 브리지) 환경인가 — bridge.js 가 blob 다운로드 클릭을 가로채 KBNative.saveTextFile 로 저장하고,
+  //   저장 성공·실패 토스트도 네이티브(MainActivity)가 결과에 맞게 띄우므로 웹 exportBackup 은 완료 토스트를 띄우지 않는다.
+  //   (일반 브라우저에서는 KBNative 가 없으므로 지금까지처럼 「내보냈습니다」 토스트를 띄운다)
+  function isNativeBackupBridge() {
+    try {
+      var N = window.KBNative;
+      if (!N) return false;
+      return typeof N.saveTextFile === 'function' || typeof N.saveText === 'function';
+    } catch (e) { return false; }
+  }
   function exportBackup() {
     var data = {
       app: 'KoreaBible',
@@ -3257,7 +3267,10 @@
       read: Store.cloneReadMap(),   // v1.4.0: { count, years, last } · v1.5.9: days(날짜별 읽은 횟수) 포함 — 읽은 횟수·연도별·날짜별 기록 포함
       marks: marksMap,
       // v1.6.9: 통독표 수동 체크/해제 표시(kb.planChecks.v1) — 「오늘부터 다시 시작」 뒤 수동 체크한 날짜가 복원 후에도 유지되게
-      planChecks: { plan: Object.assign({}, planChecks.plan), rj: Object.assign({}, planChecks.rj) }
+      planChecks: { plan: Object.assign({}, planChecks.plan), rj: Object.assign({}, planChecks.rj) },
+      // v1.7.2: 이어 듣기 위치(kb.ttsResume.v1) — 구약·신약 별도 위치(byTest.OT/NT)와 마지막 위치. 없으면 null.
+      //   (‘내 성경’ 원본 파일(IndexedDB)은 기존대로 백업에 포함하지 않는다)
+      ttsResume: (Store.getTtsResumeRaw ? Store.getTtsResumeRaw() : null)
     };
     var blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     var d = new Date();
@@ -3268,7 +3281,10 @@
     document.body.appendChild(a);
     a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); if (a.parentNode) a.parentNode.removeChild(a); }, 1500);
-    toast('백업 파일을 내보냈습니다 (' + Object.keys(Store.getReadMap()).length + '장 읽음 · ' + Object.keys(marksMap).length + '개 표시)');
+    // v1.7.2: 네이티브 브리지에서는 bridge.js → KBNative.saveTextFile 저장이 끝난 뒤 네이티브가 토스트를 띄운다
+    if (!isNativeBackupBridge()) {
+      toast('백업 파일을 내보냈습니다 (' + Object.keys(Store.getReadMap()).length + '장 읽음 · ' + Object.keys(marksMap).length + '개 표시)');
+    }
   }
 
   function importBackupFile(file) {
@@ -3423,6 +3439,11 @@
         });
       }
       saveSettings(); saveMarks(); savePlanChecks();
+      // v1.7.2: 이어 듣기 위치(kb.ttsResume.v1) — 백업에 있으면 검증해 더 최근 위치로 합치고, 없는 예전 백업은 지금 값을 그대로 둔다
+      var resumeRestored = false;
+      if (Object.prototype.hasOwnProperty.call(data, 'ttsResume') && Store.restoreTtsResumeFromBackup) {
+        try { resumeRestored = !!Store.restoreTtsResumeFromBackup(data.ttsResume); } catch (e) { resumeRestored = false; }
+      }
       TTS.setRate(settings.ttsRate);
       TTS.setVoice(settings.ttsVoice);
       if (TTS.getEngine() !== settings.ttsEngine) stopTts();   // v1.5.8
@@ -3440,7 +3461,7 @@
       else if (activeView === 'plan') renderPlan();
       else if (activeView === 'marks') renderMarks();
       refreshAfterReadChange();
-      toast('복원 완료: 읽음 ' + readN + '장 · 표시 ' + markN + '개');
+      toast('복원 완료: 읽음 ' + readN + '장 · 표시 ' + markN + '개' + (resumeRestored ? ' · 이어 듣기 위치 포함' : ''));
     }).catch(function (err) {
       toast('복원하지 못했습니다: ' + (err && err.message ? err.message : err));
     });
