@@ -102,7 +102,7 @@
 index.html          앱 셸 (읽기·목차·통독·검색·보관함·설정 시트)
 style.css           테마(라이트/세피아/다크)와 반응형 스타일
 manifest.json       PWA 매니페스트 (이름 신구약 성경읽기 / 단축명 성경읽기 / standalone)
-sw.js               서비스 워커 — 앱 셸·본문 오프라인 캐시 (korea-bible-v1.6.6)
+sw.js               서비스 워커 — 앱 셸·본문 오프라인 캐시 (korea-bible-v1.6.7)
 vercel.json         Vercel 배포용 캐시 헤더
 data/krv.json       성경전서 개역한글판 66권 1,189장 31,101절 (경량 구조)
 js/books.js         66권 메타데이터 + 책 별칭(약어·영문) 테이블
@@ -152,7 +152,7 @@ icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon /
   `assetlinks.json`은 배포 도메인과 서명 키 SHA-256이 정해지면 기존 Deliv APK 빌드 절차와
   같은 방식으로 추가하면 됩니다.
 - 버전을 올릴 때는 `sw.js`의 `VERSION`과 `CACHE_NAME`을 함께 올려야 새 파일이 캐시됩니다.
-  (현재 `v1.6.6` — `manifest.json`의 `version`, 설정 화면 정보의 `v1.6.6`, `js/app.js`의 `APP_VERSION`도 함께 표기)
+  (현재 `v1.6.7` — `manifest.json`의 `version`, 설정 화면 정보의 `v1.6.7`, `js/app.js`의 `APP_VERSION`도 함께 표기)
 
 ---
 
