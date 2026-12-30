@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.6.7 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.6.8 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,10 +9,10 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.6.7';
+  var APP_VERSION = '1.6.8';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
-  var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
+  var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', sage: '#eef2ec', dark: '#12151b', espresso: '#1e1a16' };
   var RATE_STEPS = [0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.5, 1.7, 2.0];  // 읽기 배속 0.6x~2.0x
   var GOOGLE_DEFAULT_VOICE = 'ko-KR-Neural2-A';         // Google Cloud TTS 기본 한국어 목소리
   var EDGE_DEFAULT_VOICE = 'ko-KR-SunHiNeural';         // 무료 AI 음성 기본 한국어 목소리 (v1.3.0)
