@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.6.5 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.6.6 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.6.5';
+  var APP_VERSION = '1.6.6';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -981,7 +981,9 @@
   //  - 화면(읽기 영역)보다 긴 절은 맨 윗부분을 상단 앱바 아래(topBound)에 맞춰 시작하고,
   //    음성 진행률(0~1)에 따라 절 아랫부분이 듣기 바(#tts-bar) 위에 드러날 때까지 화면을 내린다.
   //  - 진행률 0~8% 는 맨 위에서 머물고, 8%~88% 구간에서 부드럽게(완만한 S자) 내리며, 88%~100% 는 맨 아래에서 머문다.
-  //  - 화면보다 짧은 절은 기존처럼 가운데 정렬(scrollIntoView center)만 하고 진행률로 움직이지 않는다.
+  //  - v1.6.6: 화면보다 짧은 절은 실제 보이는 읽기 영역(상단 앱바 아래 ~ 듣기 바/하단 내비 위)의 정가운데에 맞추고
+  //    진행률로는 움직이지 않는다. scrollIntoView({block:'center'}) 는 듣기 바가 덮는 아래쪽까지 포함한
+  //    스크롤 컨테이너 중심으로 스크롤해 절이 듣기 바 쪽으로 치우쳤다.
   //  - 듣는 동안 사용자가 직접 스크롤하면(터치·휠·포인터) 그 절에서는 자동 스크롤을 멈추고 다음 절에서 다시 켠다.
   //  - 설정.ttsAutoScroll OFF · 일시정지 · 읽기 화면이 아닐 때는 움직이지 않는다.
   // ══════════════════════════════════════════════════════════════════
@@ -1063,20 +1065,25 @@
   function ttsScrollAllowed() {
     return !!(settings.ttsAutoScroll && activeView === 'reader' && TTS.isPlaying() && !TTS.isPaused());
   }
-  // 절이 시작될 때(onVerse) — 긴 절이면 맨 윗부분을 topBound 에 맞추고, 짧은 절이면 기존처럼 가운데로
+  // 절이 시작될 때(onVerse) — 긴 절이면 맨 윗부분을 topBound 에 맞추고, 짧은 절이면 보이는 읽기 영역 정가운데로
   function ttsScrollOnVerse(ve, i) {
     ttsScrollReset();
     if (!ve || !settings.ttsAutoScroll || activeView !== 'reader') return;
     var b = ttsScrollBounds();
     var rect = ve.getBoundingClientRect();
     var height = rect.height;
-    if (!(height > b.visibleHeight)) {
-      // v1.6.4 이전과 같은 동작 — 화면보다 짧은 절은 가운데로 부드럽게 (진행률로는 움직이지 않는다)
-      try { ve.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { try { ve.scrollIntoView(); } catch (e2) {} }
-      return;
-    }
     var box = ttsScrollBox();
     var cur = ttsScrollGet(box);
+    if (!(height > b.visibleHeight)) {
+      // v1.6.6: 화면보다 짧은 절은 실제 보이는 읽기 영역의 정가운데에 맞춘다 (진행률로는 움직이지 않는다)
+      //  - 상단 앱바 아래(b.top) ~ 듣기 바(#tts-bar, 없으면 하단 내비) 위(b.bottom)의 중간이 보이는 중심
+      //  - 지금 scrollTop 기준으로 절의 세로 중간을 그 중심에 오게 하는 만큼만 스크롤한다 (부드럽게)
+      var visibleCenter = (b.top + b.bottom) / 2;
+      var targetShort = cur + (rect.top + height / 2) - visibleCenter;
+      targetShort = Math.max(0, Math.min(ttsScrollMaxTop(box), targetShort));
+      ttsScrollSet(box, targetShort, true);
+      return;
+    }
     var target = cur + (rect.top - b.top);   // 절의 맨 윗줄이 topBound 에 오도록 (가운데 정렬은 위·아래를 모두 잘라 낸다)
     target = Math.max(0, Math.min(ttsScrollMaxTop(box), target));
     ttsScrollSet(box, target, true);         // 절이 바뀐 처음 이동만 부드럽게
@@ -1147,7 +1154,7 @@
           ve.classList.add('tts-current');
         }
         updateTtsBar();   // v1.6.4: 듣기 바를 먼저 보이게 해야 긴 절 스크롤의 보이는 영역(아래 경계)을 정확히 잡는다
-        // v1.6.4: 긴 절은 윗부분을 topBound 에 맞춰 시작하고 음성 진행률을 따라 내린다 (짧은 절은 기존처럼 가운데로)
+        // v1.6.4: 긴 절은 윗부분을 topBound 에 맞춰 시작하고 음성 진행률을 따라 내린다 (v1.6.6: 짧은 절은 보이는 영역 정가운데로)
         if (ve) ttsScrollOnVerse(ve, i);
         else ttsScrollReset();
       },
