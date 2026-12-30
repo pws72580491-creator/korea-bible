@@ -1,5 +1,5 @@
 /* ══════════════════════════════════════════════════════════════════
-   신구약 성경읽기 v1.6.8 — style.css
+   신구약 성경읽기 v1.6.9 — style.css
    라이트 / 세피아 / 세이지 / 다크 / 에스프레소 테마 · 모바일 세로 화면 우선
    ══════════════════════════════════════════════════════════════════ */
 
@@ -356,6 +356,11 @@ body.tts-active .view { padding-bottom: calc(var(--nav-h) + 84px + env(safe-area
 @media (max-width: 420px) {
   #st-theme.seg.small button { padding: 0 2px; font-size: 12.5px; }
 }
+/* v1.6.9: 320px 초소형 화면에서도 5개 테마 버튼이 한 줄에 글자 잘림·넘침 없이 들어가게 */
+@media (max-width: 359px) {
+  #st-theme.seg.small { gap: 2px; }
+  #st-theme.seg.small button { padding: 0 1px; font-size: 11px; letter-spacing: -.2px; }
+}
 
 .primary-btn {
   height: 48px; padding: 0 18px; border-radius: 14px; border: none; background: var(--accent);
@@ -483,6 +488,7 @@ body.tts-active .view { padding-bottom: calc(var(--nav-h) + 84px + env(safe-area
 .result-text { font-family: var(--font-read); font-size: 15px; line-height: 1.65; word-break: keep-all; overflow-wrap: anywhere; }
 .result-text mark { background: var(--hl-yellow); color: inherit; border-radius: 3px; padding: 0 1px; }
 html[data-theme="dark"] .result-text mark { background: #5c4f1c; color: #ffe98a; }
+html[data-theme="espresso"] .result-text mark { background: #5a421d; color: #ffe1a0; }
 .empty-state { text-align: center; color: var(--muted); font-size: 13px; padding: 34px 10px; line-height: 1.8; }
 
 /* ── 보관함 ───────────────────────────────────────────────────────── */
@@ -608,6 +614,7 @@ html[data-theme="dark"] .result-text mark { background: #5c4f1c; color: #ffe98a;
 .import-result { margin-top: 10px; border-radius: 12px; padding: 10px 12px; font-size: 12.5px; line-height: 1.55; background: var(--surface); color: var(--text-2); word-break: break-word; }
 .import-result.err { background: #fde8e5; color: #8a2216; }
 html[data-theme="dark"] .import-result.err { background: #4a1f1a; color: #ffb4a8; }
+html[data-theme="espresso"] .import-result.err { background: #3a2420; color: #f0b4a4; }
 .import-result b { color: var(--text); }
 .custom-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .custom-item { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 12px; padding: 8px 10px; background: var(--bg); }
