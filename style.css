@@ -1,5 +1,5 @@
 /* ══════════════════════════════════════════════════════════════════
-   신구약 성경읽기 v1.6.9 — style.css
+   신구약 성경읽기 v1.7.1 — style.css
    라이트 / 세피아 / 세이지 / 다크 / 에스프레소 테마 · 모바일 세로 화면 우선
    ══════════════════════════════════════════════════════════════════ */
 
@@ -9,6 +9,7 @@
   --fs: 18px;
   --lh: 1.9;
   --nav-h: 58px;
+  --safe-b: env(safe-area-inset-bottom, 0px);   /* v1.7.1: 안전 영역 아래 여백(px) — 몰입 모드 ttsScrollBounds 가 읽는다 */
 }
 
 html[data-theme="light"] {
@@ -791,6 +792,27 @@ body.tts-active .tts-fab, body.autoscroll-active .tts-fab { display: none !impor
 .as-speed-val { min-width: 38px; text-align: center; font-size: 12px; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
 body.autoscroll-active .reader-scroll { padding-bottom: calc(var(--nav-h) + 84px + env(safe-area-inset-bottom)); }
 body.tts-active .toast, body.autoscroll-active .toast { bottom: calc(var(--nav-h) + 86px + env(safe-area-inset-bottom)); }
+
+/* ── v1.7.1: 몰입 모드 — 자동 읽기(TTS)·자동 스크롤 중 하단 메뉴 자동 숨김 ─────── */
+/* body.reading-view.immersive-chrome 일 때만 숨긴다 — 다른 탭(목차·통독·검색·보관함)에서는 항상 하단 메뉴가 보인다 */
+#bottom-nav, #tts-bar, #as-bar, #tts-fab, #as-fab { transition: transform .28s ease, opacity .24s ease; }
+body.reading-view.immersive-chrome #bottom-nav,
+body.reading-view.immersive-chrome #tts-bar,
+body.reading-view.immersive-chrome #as-bar {
+  transform: translateY(calc(100% + 24px));
+  opacity: 0;
+  pointer-events: none;
+}
+body.reading-view.immersive-chrome #tts-fab,
+body.reading-view.immersive-chrome #as-fab {
+  transform: translateY(calc(100% + var(--nav-h) + 20px + env(safe-area-inset-bottom)));
+  opacity: 0;
+  pointer-events: none;
+}
+/* 하단 메뉴가 숨겨진 동안에는 아래 여백도 함께 줄여 화면 끝까지 본문을 쓴다 */
+body.reading-view.immersive-chrome .reader-scroll { padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
+/* 하단 메뉴가 없으니 알림 토스트도 화면 아래쪽에 띄운다 */
+body.reading-view.immersive-chrome .toast { bottom: calc(24px + env(safe-area-inset-bottom)); }
 
 /* ── 이어 듣기 · 처음부터(1절) 버튼 (v1.3.1) ─────────────────────── */
 .tts-restart {
