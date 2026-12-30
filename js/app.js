@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.6.4 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.6.5 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.6.4';
+  var APP_VERSION = '1.6.5';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -110,6 +110,7 @@
 
   var libTestament = 'OT';
   var openBookId = 0;
+  var libSlideTimer = 0;          // v1.6.5: 목차 구약↔신약 전환 슬라이드 애니메이션 정리 타이머
   var marksTab = 'bm';
 
   var searchState = { q: '', testament: 'ALL', book: 0, results: [], total: 0 };
@@ -1571,7 +1572,11 @@
     cont.appendChild(svgIcon('chev-right'));
 
     var tabs = $('lib-tabs').querySelectorAll('button');
-    for (var i = 0; i < tabs.length; i++) tabs[i].classList.toggle('active', tabs[i].dataset.t === libTestament);
+    for (var i = 0; i < tabs.length; i++) {
+      var tabOn = tabs[i].dataset.t === libTestament;
+      tabs[i].classList.toggle('active', tabOn);
+      tabs[i].setAttribute('aria-selected', tabOn ? 'true' : 'false');   // v1.6.5: 스와이프 전환도 탭 상태와 동기화
+    }
 
     var list = $('library-list');
     list.textContent = '';
@@ -1641,6 +1646,41 @@
       frag.appendChild(item);
     });
     list.appendChild(frag);
+  }
+
+  // ── v1.6.5: 목차 구약(OT) ↔ 신약(NT) 전환 — 탭 버튼·좌우 스와이프 공용 ──
+  function switchLibTestament(next, slide, opts) {
+    if (next !== 'OT' && next !== 'NT') return false;
+    var changed = next !== libTestament;
+    if (!changed && !(opts && opts.force)) return false;
+    libTestament = next;
+    openBookId = 0;
+    if (changed) playLibSlide(next);
+    renderLibrary();
+    if (slide && changed) {
+      // 목록 깊이까지 내려가 있었다면 탭 막대와 새 목록 처음이 보이도록 되돌린다
+      var view = $('view-library'), tabsEl = $('lib-tabs');
+      if (view && tabsEl) {
+        var delta = tabsEl.getBoundingClientRect().top - view.getBoundingClientRect().top;
+        if (delta < 0) {
+          try { view.scrollTo({ top: Math.max(0, view.scrollTop + delta - 8), behavior: 'smooth' }); }
+          catch (e) { view.scrollTop = Math.max(0, view.scrollTop + delta - 8); }
+        }
+      }
+    }
+    return true;
+  }
+  function playLibSlide(next) {
+    var list = $('library-list');
+    if (!list) return;
+    list.classList.remove('slide-from-right', 'slide-from-left');
+    void list.offsetWidth;   // 애니메이션 재시작을 위해 강제 reflow
+    // OT → NT(왼쪽으로 스와이프)는 오른쪽에서, NT → OT는 왼쪽에서 새 목록이 들어온다
+    list.classList.add(next === 'NT' ? 'slide-from-right' : 'slide-from-left');
+    clearTimeout(libSlideTimer);
+    libSlideTimer = setTimeout(function () {
+      try { list.classList.remove('slide-from-right', 'slide-from-left'); } catch (e) {}
+    }, 400);
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -3060,10 +3100,45 @@
     $('lib-tabs').addEventListener('click', function (e) {
       var btn = e.target.closest ? e.target.closest('button') : null;
       if (!btn) return;
-      libTestament = btn.dataset.t;
-      openBookId = 0;
-      renderLibrary();
+      switchLibTestament(btn.dataset.t, false, { force: true });
     });
+
+    // v1.6.5: 목차 구약↔신약 좌우 스와이프
+    //  · 왼쪽 스와이프(OT→NT) · 오른쪽 스와이프(NT→OT)만 전환(끝에서 순환 없음)
+    //  · 가로 이동 |dx| >= 56px 이면서 |dx| > |dy| × 1.5 일 때만 → 세로 스크롤·탭과 충돌 없음
+    //  · 화면 좌우 가장자리 24px 안에서 시작한 터치는 Android 뒤로 가기 제스처에 양보
+    var libTouch = null;
+    var libSwipeZone = $('view-library');
+    if (libSwipeZone) {
+      libSwipeZone.addEventListener('touchstart', function (e) {
+        libTouch = null;
+        if (activeView !== 'library') return;
+        if (ttsScrollOverlayOpen()) return;
+        if (!e.touches || e.touches.length !== 1) return;
+        var t = e.touches[0];
+        var w = window.innerWidth || document.documentElement.clientWidth || 0;
+        if (t.clientX < 24 || (w && t.clientX > w - 24)) return;
+        libTouch = { id: t.identifier, x: t.clientX, y: t.clientY };
+      }, { passive: true });
+      libSwipeZone.addEventListener('touchmove', function (e) {
+        if (!libTouch) return;
+        if (!e.touches || e.touches.length !== 1 || e.touches[0].identifier !== libTouch.id) libTouch = null;
+      }, { passive: true });
+      libSwipeZone.addEventListener('touchend', function (e) {
+        if (!libTouch) return;
+        var st = libTouch;
+        libTouch = null;
+        if (activeView !== 'library' || ttsScrollOverlayOpen()) return;
+        var t = e.changedTouches && e.changedTouches[0];
+        if (!t || t.identifier !== st.id) return;
+        var dx = t.clientX - st.x, dy = t.clientY - st.y;
+        var adx = Math.abs(dx), ady = Math.abs(dy);
+        if (adx < 56 || adx <= ady * 1.5) return;
+        if (dx < 0) { if (libTestament === 'OT') switchLibTestament('NT', true); }
+        else if (libTestament === 'NT') switchLibTestament('OT', true);
+      }, { passive: true });
+      libSwipeZone.addEventListener('touchcancel', function () { libTouch = null; }, { passive: true });
+    }
 
     // 통독표 (365일 통독표 · 리딩지져스 45주)
     $('plan-mode-tabs').addEventListener('click', function (e) {
