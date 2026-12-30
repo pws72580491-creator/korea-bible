@@ -1,5 +1,5 @@
 /* 저장소 계층 — 설정·읽음(장별 횟수·연도별 횟수·날짜별 횟수)·표시·이어 듣기 위치·장별 재생 절 누적·Google TTS 월간 사용량(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
-   신구약 성경읽기 v1.6.2 */
+   신구약 성경읽기 v1.6.3 */
 (function (root) {
   'use strict';
 
@@ -541,6 +541,15 @@
     }, TTS_STORE);
   }
 
+  // v1.6.3: 캐시된 음성 중 재생 오류(onerror)가 난 한 건만 지운다 — 손상된 blob 이 남아
+  //         같은 절을 다시 들어도 계속 실패하던 문제(B6)를 없앤다. 다른 캐시·ttsPlayed 누적은 건드리지 않는다.
+  function ttsDel(key) {
+    if (!key) return Promise.resolve(false);
+    return tx('readwrite', function (store) {
+      return { __req: store.delete(String(key)) };
+    }, TTS_STORE).then(function () { return true; }, function () { return false; });
+  }
+
   function ttsClear() {
     return tx('readwrite', function (store) {
       return { __req: store.clear() };
@@ -773,6 +782,7 @@
     ttsPut: ttsPut,
     ttsCount: ttsCount,
     ttsClear: ttsClear,
+    ttsDel: ttsDel,        // v1.6.3: 재생 오류가 난 캐시 음성 한 건 삭제 (js/tts.js onerror → 재요청)
     ttsPrune: ttsPruneNow
   };
 })(typeof window !== 'undefined' ? window : globalThis);

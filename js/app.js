@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.6.2 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.6.3 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.6.2';
+  var APP_VERSION = '1.6.3';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', dark: '#12151b' };
@@ -688,7 +688,11 @@
     else updateAppbar();
     renderReader(opts);
     if (opts.push !== false && !opts.noView) {
-      try { history.pushState({ b: b, c: c }, '', '#' + b + '-' + c); } catch (e) {}
+      try {
+        // v1.6.3: 자동 장 넘김(replace:true)은 히스토리를 새로 쌓지 않고 현재 항목의 주소만 바꾼다
+        if (opts.replace && history.replaceState) history.replaceState({ b: b, c: c }, '', '#' + b + '-' + c);
+        else history.pushState({ b: b, c: c }, '', '#' + b + '-' + c);
+      } catch (e) {}
     }
   }
 
@@ -809,7 +813,8 @@
   // ══════════════════════════════════════════════════════════════════
   // 소리 내어 읽기 (TTS)
   // ══════════════════════════════════════════════════════════════════
-  function startTtsForChapter(startVerse) {
+  function startTtsForChapter(startVerse, ttsOpts) {
+    ttsOpts = ttsOpts || {};
     if (settings.ttsEngine === 'google') {
       if (!String(settings.ttsApiKey || '').trim()) {
         toast('Google Cloud API 키를 먼저 입력해 주세요 (설정 → 소리 내어 읽기)', 3200);
@@ -831,7 +836,12 @@
       }
     }
     ttsPos = { b: current.b, c: current.c };
-    var ok = TTS.start(chapterVerses, idx, { rate: settings.ttsRate, book: current.b, chapter: current.c, ver: translationKey() });
+    var ok = TTS.start(chapterVerses, idx, {
+      rate: settings.ttsRate, book: current.b, chapter: current.c, ver: translationKey(),
+      // v1.6.3: MediaSession 제목·앨범용 이름 · 장 자동 넘김은 일시 우회를 유지(B8)
+      bookName: bookName(current.b), translationName: activeTranslationName(),
+      keepSessionFallback: ttsOpts.keepSessionFallback === true
+    });
     if (!ok) { ttsPos = null; toast('읽을 본문이 없습니다.'); return false; }
     updateTtsBar();
     return true;
@@ -994,13 +1004,22 @@
         refreshGoogleUsageUI();
       },
       onError: function (err) {
-        if (err && /^(google|edge)-/.test(String(err))) {
+        var code = String(err || '');
+        if (/^preview-/.test(code)) {
+          // v1.6.3 (B7): 설정의 「미리 듣기」 실패는 알림만 한다 — 듣고 있던 장·절(ttsPos)를 지우지 않아
+          //              하이라이트·장 자동 넘김·100% 완독 판정이 그대로 이어진다. 멈춰 둔 본문 듣기는 TTS 가 이어 준다.
+          var pmsg = TTS.errorMessage ? TTS.errorMessage(code) : '미리 듣기를 재생하지 못했습니다 · 다시 시도해 주세요';
+          toast(pmsg, 4500);
+          console.warn('[AI TTS preview]', code);
+          return;
+        }
+        if (err && /^(google|edge)-/.test(code)) {
           // AI 음성 오류(키 누락 · 400/403/429/5xx · 네트워크 등) — 알기 쉬운 안내 후 깔끔히 정지
-          var msg = TTS.errorMessage ? TTS.errorMessage(err) : 'AI 음성 오류가 발생했습니다';
+          var msg = TTS.errorMessage ? TTS.errorMessage(code) : 'AI 음성 오류가 발생했습니다';
           ttsPos = null;
           updateTtsBar();
           toast(msg, 4500);
-          console.warn('[AI TTS]', err);
+          console.warn('[AI TTS]', code);
           return;
         }
         if (err === 'not-allowed' || err === 'audio-busy' || err === 'synthesis-unavailable' || err === 'language-unavailable') {
@@ -1051,12 +1070,13 @@
         // v1.5.6: 검색·목차·통독표·보관함을 보고 있으면 화면을 빼앗지 않고 듣기(내부 장·진행 막대·미니 플레이어)만 다음 장으로 넘긴다
         var stayView = activeView !== 'reader';
         var keepSheet = !$('verse-sheet').hidden;   // 메모 편집 중이면 시트와 입력 내용을 그대로 둔다
-        openChapter(next.b, next.c, { keepTts: true, noView: stayView, keepSheet: keepSheet });
+        // v1.6.3: 자동 장 넘김은 히스토리를 쌓지 않고 현재 항목 주소만 바꾼다(replace:true) · 이번 듣기의 일시 우회를 유지한 채 다음 장을 시작(B8)
+        openChapter(next.b, next.c, { keepTts: true, noView: stayView, keepSheet: keepSheet, replace: true });
         refreshAfterReadChange();   // 화면 헤더·진도 표시 즉시 갱신
         if (chapterVerses.length) {
           // 자동 넘김으로 다음 장 1절이 시작되면 이어 듣기 위치도 새 장 1절로 갱신된다
           if (Store.setTtsResume) Store.setTtsResume({ book: next.b, chapter: next.c, verse: 1, ts: Date.now() });
-          startTtsForChapter(0);
+          startTtsForChapter(0, { keepSessionFallback: true });
           toast(readNote + ' · ' + bookName(next.b) + ' ' + next.c + '장으로 넘어갑니다', 2600);
         }
         else { ttsPos = null; updateTtsBar(); toast(readNote, 2600); }

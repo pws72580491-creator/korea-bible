@@ -19,7 +19,19 @@
    - v1.6.1: 자동 읽음 기준을 100%로 상향 (READ_MIN_RATIO 1.0 · playedCount >= total),
              이어 듣기로 나눠 들어도 합산하도록 장별 실제 재생 절을 localStorage kb.ttsPlayed.v1 에 누적(BStore.ttsPlayedGet/Add/Clear, 번역본 ver 안전장치)
    - v1.6.2: 버전 표기 1.6.2 (음성 기능 변경 없음 — 상단 스피커 대신 왼쪽 아래 「자동 읽기」 플로팅 버튼 #tts-fab)
-   신구약 성경읽기 v1.6.2 */
+   - v1.6.3: 음성 중단 원인 전부 수정 + 백그라운드 보강 (감사 B1~B10)
+             B1 fetch 타임아웃·AbortController (Google 9초 · 무료 AI 음성 22초, fetch + 본문 파싱까지) → 시간 초과 err.code='timeout', stop()/절 이동 시 즉시 중단(err.code='aborted')
+             B2 일시 오류 재시도 (Google 1회 600ms 후 우회 · 무료 AI 음성 2회 0.8s/2.2s 후 안내) — 일시정지 중 실패한 요청은 재시도하지 않고 버림(v1.5.8 유지)
+             B3 절마다 new Audio() 대신 단일 <audio> 재사용 + ObjectURL 은 새 소스를 넣은 뒤 해제 + MediaSession(제목·앨범·아트워크·재생 상태·play/pause/stop/이전·다음 절)
+             B4 잘린 응답(JSON 파싱 실패)·손상 base64·빈 audioContent·HTTP 400/404 는 이번 듣기만 무료 AI 음성으로 우회 (깨진 응답 하나로 Google 영구 차단하지 않음)
+             B5 play() AbortError 는 사용자 일시정지와 구분해 1회 재시도, 그래도 거부되면 실제 일시정지 상태로 표시
+             B6 재생 오류(onerror) 난 캐시 음성은 BStore.ttsDel 로 삭제하고 같은 절을 한 번 새로 받아 재시도
+             B7 미리 듣기 실패는 'preview-' 접두사 오류로 알리고 본문 듣기 위치(ttsPos)를 지우지 않으며, 미리 듣기 때문에 멈춘 본문 듣기를 이어 준다
+             B8 keepSessionFallback: 장 자동 넘김(start 재호출)은 이번 듣기의 일시 우회를 유지 (수동 듣기·API 키 변경만 해제)
+             B9 Google 글자 수 사용량은 유효한 audioContent 를 받은 뒤에만 기록
+             B10 visibilitychange 복귀 워치독 — '듣는 중'인데 오디오·요청이 멈춰 있으면 현재 절부터 복구, 외부 일시정지는 paused 로 정확히 표시하고 자동으로 빼앗지 않음
+             + 2~3절(최대 3절) 미리 받기(순차) · Google 선요청 실패 시 경계를 기다리지 않고 바로 우회로 이어 받기
+   신구약 성경읽기 v1.6.3 */
 (function (root) {
   'use strict';
 
@@ -172,7 +184,7 @@
     var rec = loadGoogleUsage();
     rec.fallback = true; rec.fallbackReason = reason;
     saveGoogleUsage(rec);
-    prefetch = { key: '', promise: null };
+    clearPrefetch();
     if (!was) {
       fallbackNoticeShown = true;
       if (handlers.onFallback) { try { handlers.onFallback({ reason: reason, to: 'edge' }); } catch (e) {} }
@@ -185,7 +197,7 @@
     var was = googleSessionFallback;
     googleSessionFallback = true;
     googleSessionReason = reason;
-    prefetch = { key: '', promise: null };
+    clearPrefetch();
     if (!was) {
       fallbackNoticeShown = true;
       if (handlers.onFallback) { try { handlers.onFallback({ reason: 'transient', to: 'edge' }); } catch (e) {} }
@@ -199,11 +211,14 @@
     return st === 401 || st === 402 || st === 403 || st === 429;
   }
   // v1.5.6: 일시적 오류(네트워크·5xx·시간 초과) — 이번 듣기에서만 우회(저장하지 않음)
+  // v1.6.3 (B4): 잘린 응답(JSON 파싱 실패)·손상 base64·빈 응답·HTTP 400/404 도 이번 듣기만 우회한다.
+  //               깨진 응답 하나로 Google 이 이번 달 내내 막히지 않게 하고, 재생은 무료 AI 음성으로 이어 간다.
+  //               (인증·결제·할당량 401/402/403/429 는 isGoogleHardError 가 따로 이번 달 지속 우회로 처리)
   function isGoogleTransientError(err) {
     if (!err) return false;
-    if (err.code === 'network' || err.code === 'timeout') return true;
+    if (err.code === 'network' || err.code === 'timeout' || err.code === 'parse' || err.code === 'bad-audio' || err.code === 'no-audio') return true;
     var st = Number(err.status || 0);
-    return st >= 500 && st < 600;
+    return st === 400 || st === 404 || (st >= 500 && st < 600);
   }
   function isGoogleFallbackError(err) {
     return isGoogleLimitError(err) || isGoogleHardError(err) || isGoogleTransientError(err);
@@ -217,13 +232,229 @@
   var chapterVer = '';             // v1.5.6: 현재 번역본 키 ('krv' | 'c-<id>') — 캐시 키용 (번역본이 다르면 다른 캐시)
 
   // AI 음성(edge·google) 모드 재생 상태
-  var audio = null;                // 현재 재생 중인 HTMLAudioElement
-  var audioUrl = '';               // objectURL (해제용)
+  var audio = null;                // 지금 재생 중인 절이 있을 때의 공유 <audio> (없으면 null)
+  var audioEl = null;              // v1.6.3 (B3): 모든 절이 재사용하는 단일 <audio> 요소 — 절마다 new Audio() 하지 않는다
+  var audioUrl = '';               // 지금 <audio> 에 물린 objectURL (교체·정지 때 해제)
   var audioVerse = -1;             // audio에 담긴 절 인덱스
-  var prefetch = { key: '', promise: null };   // 다음 절 1개 선요청
+  var audioKey = '';               // audio에 담긴 음성의 캐시 키 (재생 오류 시 그 캐시만 삭제, B6)
+  var prefetch = {};               // v1.6.3: 캐시 키 → Promise<loadAudioSafe 결과> — 앞으로 최대 PREFETCH_AHEAD(3)절을 미리 받아 둔다
+  var prefetchTicket = 0;          // 선요청 세대 — stop()·장 전환·절 이동 때 증가하면 이전 선요청 체인은 멈춘다
+  var reqEpoch = 0;                // v1.6.3: 요청 세대 — abortAllRequests() 마다 증가, 진행 중이던 재시도 루프·백오프를 즉시 끝낸다
+  var activeRequests = [];         // 진행 중인 fetchWithTimeout 레코드 (AbortController·finish 포함)
+  var sleepTimers = [];            // 재시도 백오프 타이머 (중단 시 함께 정리)
+  var pending = null;              // { i, since, gen } — 현재 절의 음성을 기다리는 중 (워치독 판단용)
+  var lastPlayErrorRetry = { gen: -1, idx: -1 };   // v1.6.3 (B6): 이 세대에서 재생 오류로 이미 새로 받아 재시도한 절 — 같은 절을 두 번 다시 받지 않는다
+  var mediaSessionReady = false;   // MediaSession 액션 핸들러 등록 여부
+  var chapterBookName = '';        // MediaSession 제목용 책 이름 (start opts.bookName)
+  var chapterTransName = '';       // MediaSession 앨범용 번역본 이름 (start opts.translationName)
   var previewAudio = null;
   var previewUrl = '';
   var previewGen = 0;
+
+  // ── v1.6.3: 타임아웃·재시도·선버퍼링·워치독 설정 ──────────────────────
+  var GOOGLE_TIMEOUT_MS = 9000;          // Google Cloud TTS 요청 1회 제한 (fetch + 응답 본문 파싱까지)
+  var EDGE_TIMEOUT_MS = 22000;           // 무료 AI 음성 worker 요청 1회 제한 (worker 자체 재시도 최대 약 24초 → 22초에 끊고 재시도)
+  var GOOGLE_RETRY_DELAYS = [600];       // Google: 일시 오류 1회 재시도(600ms) 후 무료 AI 음성으로 우회
+  var EDGE_RETRY_DELAYS = [800, 2200];   // 무료 AI 음성: 일시 오류 최대 2회 재시도(0.8s → 2.2s) 후 안내와 함께 정지
+  var PREFETCH_AHEAD = 3;                // 지금 절 뒤 최대 3절까지 미리 받아 둔다 (순차)
+  var PLAY_ABORT_RETRY_DELAY_MS = 180;   // play() 가 AbortError 로 거부되면 이 시간 뒤 한 번 더 시도
+  var STALL_RECOVER_MS = 12000;          // 화면 복귀 시 이보다 오래 진전이 없으면 현재 절부터 다시 요청 (B10 워치독)
+
+  function clearPrefetch() {
+    prefetchTicket++;
+    prefetch = {};
+  }
+
+  // ── 중단·타이머 정리 (B1 / B2) ──────────────────────────────────────
+  function abortedError() { var e = new Error('aborted'); e.code = 'aborted'; return e; }
+  function timeoutError(ms) { var e = new Error('timeout ' + ms + 'ms'); e.code = 'timeout'; e.timeoutMs = ms; return e; }
+  function newAbortController() {
+    try { if (typeof root.AbortController === 'function') return new root.AbortController(); } catch (e) {}
+    return null;
+  }
+  function untrackRequest(rec) {
+    for (var i = 0; i < activeRequests.length; i++) {
+      if (activeRequests[i] === rec) { activeRequests.splice(i, 1); break; }
+    }
+  }
+  // stop()·장 전환·절 이동·워치독 복구 — 진행 중인 요청을 실제로 끊고 재시도 백오프도 함께 정리한다.
+  // 끊긴 요청은 err.code='aborted' 로 끝나며 우회·재시도·오류 안내를 일으키지 않는다.
+  function abortAllRequests() {
+    reqEpoch++;
+    var list = activeRequests.slice();
+    activeRequests.length = 0;
+    for (var i = 0; i < list.length; i++) {
+      var rec = list[i];
+      rec.userAborted = true;
+      try { if (rec.ctrl) rec.ctrl.abort(); } catch (e) {}
+      try { if (rec.finish) rec.finish(abortedError()); } catch (e) {}
+    }
+    var st = sleepTimers.slice();
+    sleepTimers.length = 0;
+    for (var j = 0; j < st.length; j++) {
+      try { clearTimeout(st[j].timer); } catch (e) {}
+      try { st[j].resolve(false); } catch (e) {}
+    }
+  }
+  // 재시도 전 짧은 대기 — 중단되면 남은 시간을 기다리지 않고 즉시 false 로 끝난다
+  function abortableSleep(ms, epoch) {
+    return new Promise(function (resolve) {
+      if (epoch !== reqEpoch) { resolve(false); return; }
+      var entry = { timer: null, resolve: resolve };
+      entry.timer = setTimeout(function () {
+        var at = sleepTimers.indexOf(entry);
+        if (at >= 0) sleepTimers.splice(at, 1);
+        resolve(epoch === reqEpoch);
+      }, ms);
+      sleepTimers.push(entry);
+    });
+  }
+
+  // v1.6.3 (B1): fetch 요청과 응답 본문 파싱(parse)까지 ms 안에 끝낸다. AbortController 로 실제 요청도 끊는다.
+  //  - 시간 초과 → err.code='timeout' (기존 isGoogleTransientError 의 timeout 분기가 실제로 동작한다)
+  //  - stop()·절 이동으로 끊은 경우 → err.code='aborted' (재시도·우회 대상 아님)
+  //  - 타이머는 성공·실패·중단 어느 경우에도 finish() 안에서 반드시 해제한다
+  //  - AbortController 가 없는 환경에서도 타이머가 시간 초과를 보장한다
+  function fetchWithTimeout(url, init, ms, parse) {
+    var ctrl = newAbortController();
+    var rec = { ctrl: ctrl, userAborted: false, timedOut: false, timer: null, finish: null };
+    activeRequests.push(rec);
+    var opts = {};
+    if (init) for (var k in init) if (Object.prototype.hasOwnProperty.call(init, k)) opts[k] = init[k];
+    if (ctrl && ctrl.signal) opts.signal = ctrl.signal;
+    var p = new Promise(function (resolve, reject) {
+      var settled = false;
+      function finish(err, val) {
+        if (settled) return;
+        settled = true;
+        if (rec.timer != null) { try { clearTimeout(rec.timer); } catch (e) {} rec.timer = null; }
+        untrackRequest(rec);
+        if (err) reject(err); else resolve(val);
+      }
+      rec.finish = finish;
+      rec.timer = setTimeout(function () {
+        rec.timedOut = true;
+        try { if (ctrl) ctrl.abort(); } catch (e) {}
+        finish(timeoutError(ms));
+      }, ms);
+      var fp;
+      try { fp = root.fetch(url, opts); }
+      catch (e) { var fe = new Error('network'); fe.code = 'network'; fe.cause = e; finish(fe); return; }
+      Promise.resolve(fp).then(function (res) {
+        if (settled) return;
+        if (!res || !res.ok) {
+          var herr = new Error('HTTP ' + (res ? res.status : '?'));
+          herr.status = res ? res.status : 0;
+          herr.code = 'http-' + (res ? res.status : '0');
+          finish(herr); return;
+        }
+        var parsed;
+        try { parsed = parse ? parse(res) : res; }
+        catch (pe) {
+          if (pe && pe.code) { finish(pe); return; }
+          var e1 = new Error('bad response body'); e1.code = 'parse'; e1.cause = pe; finish(e1); return;
+        }
+        Promise.resolve(parsed).then(function (val) {
+          finish(null, { res: res, value: val });
+        }, function (pe) {
+          if (settled) return;
+          if (pe && pe.code) { finish(pe); return; }
+          var e2 = new Error('bad response body'); e2.code = 'parse'; e2.cause = pe; finish(e2);
+        });
+      }, function (netErr) {
+        if (settled) return;
+        if (rec.userAborted) { finish(abortedError()); return; }
+        if (rec.timedOut) { finish(timeoutError(ms)); return; }
+        var ne = new Error('network'); ne.code = 'network'; ne.cause = netErr; finish(ne);
+      });
+    });
+    p.catch(function () {});   // 호출자가 늦게 받아도 unhandled rejection 이 나지 않게
+    return p;
+  }
+
+  // ── v1.6.3 (B3): MediaSession — 잠금화면·알림 미디어 컨트롤과 제목/재생 상태 ──
+  function getMediaSession() {
+    try {
+      if (root.navigator && root.navigator.mediaSession) return root.navigator.mediaSession;
+    } catch (e) {}
+    return null;
+  }
+  function syncMediaSession() {
+    var ms = getMediaSession();
+    if (!ms) return;
+    try {
+      if (!playing) ms.playbackState = 'none';
+      else if (paused) ms.playbackState = 'paused';
+      else ms.playbackState = 'playing';
+    } catch (e) {}
+  }
+  function mediaArtwork() {
+    var files = ['icons/icon-192.png', 'icons/icon-512.png'];
+    var sizes = ['192x192', '512x512'];
+    var out = [];
+    for (var i = 0; i < files.length; i++) {
+      var src = files[i];
+      try {
+        if (root.location && root.location.href && typeof root.URL === 'function') src = new root.URL(files[i], root.location.href).href;
+      } catch (e) {}
+      out.push({ src: src, sizes: sizes[i], type: 'image/png' });
+    }
+    return out;
+  }
+  // 절이 시작될 때마다 제목을 '책 장장 절절' 로 바꿔 잠금화면·알림에 보여 준다
+  function updateMediaMetadata(item, i) {
+    var ms = getMediaSession();
+    if (!ms) return;
+    try {
+      var v = itemVerseNo(i);
+      var label = (chapterBookName ? chapterBookName + ' ' : '') + (chapterNo ? chapterNo + '장 ' : '') + v + '절';
+      var data = {
+        title: label,
+        artist: '신구약 성경읽기',
+        album: chapterTransName || '신구약 성경읽기',
+        artwork: mediaArtwork()
+      };
+      if (typeof root.MediaMetadata === 'function') ms.metadata = new root.MediaMetadata(data);
+      else ms.metadata = data;
+    } catch (e) {}
+  }
+  function setupMediaSession() {
+    if (mediaSessionReady) return;
+    var ms = getMediaSession();
+    if (!ms || typeof ms.setActionHandler !== 'function') return;
+    mediaSessionReady = true;
+    var actions = {
+      play: function () { if (playing && paused) resume(); },                    // 정확히 멈춘 절부터 재개
+      pause: function () { if (playing && !paused) pause(); },
+      stop: function () { if (playing) stop(); },
+      previoustrack: function () { seekVerse(idx - 1); },                        // 이전 절
+      nexttrack: function () { seekVerse(idx + 1); }                             // 다음 절 (마지막 절이면 다음 장)
+    };
+    var names = ['play', 'pause', 'stop', 'previoustrack', 'nexttrack'];
+    for (var i = 0; i < names.length; i++) {
+      try { ms.setActionHandler(names[i], actions[names[i]]); } catch (e) { /* 지원하지 않는 동작은 건너뜀 */ }
+    }
+  }
+
+  // v1.6.3: MediaSession 이전/다음 절 — 재생 중이면 해당 절로 바로 이동한다
+  function seekVerse(i) {
+    if (!isCloud() || !playing) return;
+    if (i < 0) i = 0;
+    // 이동 전 현재 절의 진행 중·잔여 선요청은 버려서, aborted 된 약속을 다시 쓰지 않게 한다
+    if (items[idx]) delete prefetch[cloudKey(items[idx])];
+    gen++;
+    paused = false;
+    abortAllRequests();
+    detachAudioHandlers(audioEl);
+    try { if (audioEl) audioEl.pause(); } catch (e) {}
+    idx = Math.max(0, Math.min(items.length, i));
+    pending = null;
+    prunePrefetch(idx);
+    acquireWake();
+    syncMediaSession();
+    emit();
+    cloudPlayFrom(idx);   // idx === items.length 이면 finishCloudEnd → onEnd (다음 장 자동 넘김)
+  }
 
   // v1.5.6: 이번 듣기(start 한 번)에서 실제 재생을 시작한 절 추적 — onEnd(stats) 로 전달
   // v1.6.1: 이어 듣기로 나눠 들어도 합산하도록 장별 실제 재생 절을 BStore(kb.ttsPlayed.v1)에 누적한다
@@ -337,6 +568,33 @@
     try { if (wakelock) wakelock.release(); } catch (e) {}
     wakelock = null;
   }
+  // v1.6.3 (B10): 화면에 돌아왔을 때 '듣는 중'인데 실제로는 아무것도 진행되지 않는 상태(멈춘 요청·누락된 절 넘김)면 현재 절부터 다시 이어 준다.
+  //  - 사용자가 일시정지했거나 외부 오디오 포커스 상실로 pause 된 경우는 paused=true 로 표시만 하고 자동으로 빼앗지 않는다
+  //  - 지금 재생 중이거나 최근(12초 안) 요청이 진행 중이면 건드리지 않는다
+  function cloudWatchdog() {
+    if (!isCloud() || !playing || paused) return;
+    if (pending && pending.gen !== gen) pending = null;
+    var a = audio;
+    var haveCurrent = !!(a && audioVerse === idx);
+    if (haveCurrent && !a.ended && !a.paused) return;            // 지금 소리가 나고 있다 — 정상
+    if (haveCurrent && a.ended) {
+      // 절이 끝났는데 다음 절로 넘어가지 못한 경우 → 다음 절부터
+      gen++;
+      abortAllRequests();
+      clearPrefetch();
+      pending = null;
+      cloudPlayFrom(idx + 1);
+      return;
+    }
+    if (haveCurrent && a.paused && !a.ended) return;             // 외부 일시정지 — 위의 v1.5.4 동기화가 paused=true 로 맞춘 상태
+    // 현재 절의 오디오가 아직 없다(로드 중이거나 멈춤)
+    if (pending && pending.i === idx && pending.gen === gen && (Date.now() - pending.since) < STALL_RECOVER_MS) return;
+    gen++;
+    abortAllRequests();
+    clearPrefetch();
+    pending = null;
+    cloudPlayFrom(idx);
+  }
   try {
     if (root.document && root.document.addEventListener) {
       root.document.addEventListener('visibilitychange', function () {
@@ -346,14 +604,17 @@
           if (!paused && audio.paused && !audio.ended) {
             paused = true;
             releaseWake();
+            syncMediaSession();
             emit();
           } else if (paused && !audio.paused && !audio.ended) {
             paused = false;
             acquireWake();
+            syncMediaSession();
             emit();
           }
         }
         if (playing && !paused && !wakelock) acquireWake();
+        cloudWatchdog();
       });
     }
   } catch (e) {}
@@ -475,6 +736,52 @@
     catch (e) { return bytes.buffer; }
   }
 
+  // ── AI 음성 합성 요청 — Google Cloud TTS (v1.6.3: 타임아웃·재시도·성공 후 사용량 기록) ──
+  function googleRetryable(err) {
+    if (!err) return false;
+    if (err.code === 'aborted' || err.code === 'safe-limit') return false;
+    if (err.code === 'network' || err.code === 'timeout' || err.code === 'parse' || err.code === 'bad-audio' || err.code === 'no-audio') return true;
+    var st = Number(err.status || 0);
+    return st === 429 || (st >= 500 && st < 600);   // 400·404 는 재시도 없이 바로 우회 (B4)
+  }
+  function edgeRetryable(err) {
+    if (!err) return false;
+    if (err.code === 'aborted') return false;
+    if (err.code === 'network' || err.code === 'timeout' || err.code === 'parse' || err.code === 'no-audio' || err.code === 'bad-audio') return true;
+    var st = Number(err.status || 0);
+    return st === 429 || (st >= 500 && st < 600);
+  }
+
+  function googleRequestOnce(url, body) {
+    return fetchWithTimeout(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }, GOOGLE_TIMEOUT_MS, function (res) { return res.json(); }).then(function (out) {
+      var data = out && out.value;
+      if (!data || !data.audioContent) {
+        var e3 = new Error('empty audioContent');
+        e3.code = 'no-audio';
+        throw e3;
+      }
+      var blob;
+      try { blob = b64ToBlob(data.audioContent, 'audio/mpeg'); }
+      catch (decErr) {
+        // v1.6.3 (B4): 손상된 base64 — 즉시 정지하지 않고 이번 듣기만 무료 AI 음성으로 우회한다
+        var e4 = new Error('bad audio base64');
+        e4.code = 'bad-audio';
+        e4.cause = decErr;
+        throw e4;
+      }
+      if (!blob || (typeof blob.size === 'number' && blob.size <= 0)) {
+        var e5 = new Error('empty audio blob');
+        e5.code = 'no-audio';
+        throw e5;
+      }
+      return blob;
+    });
+  }
+
   function requestGoogleAudio(text, voiceName, key) {
     var s = String(text == null ? '' : text);
     var family = googleVoiceFamily(voiceName);
@@ -490,8 +797,6 @@
       lim.cap = cap;
       return Promise.reject(lim);
     }
-    // 실제로 Google Cloud TTS API 를 호출할 때만 보낸 글자 수를 월별로 누적한다 (IndexedDB 캐시 히트는 여기에 오지 않음)
-    recordGoogleUsage(family, s.length);
     var url = GOOGLE_TTS_URL + '?key=' + encodeURIComponent(key);
     var body = {
       input: { text: s },
@@ -499,52 +804,41 @@
       // v1.5.6: 합성은 언제나 1.0 배속 — 재생할 때 audio.playbackRate = clampRate(rate) 로만 배속을 준다 (이중 적용 없음)
       audioConfig: { audioEncoding: 'MP3', speakingRate: SYNTH_RATE }
     };
-    return root.fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    }).then(function (res) {
-      if (!res || !res.ok) {
-        var err = new Error('HTTP ' + (res ? res.status : '?'));
-        err.status = res ? res.status : 0;
-        err.code = 'http-' + (res ? res.status : '0');
+    var epoch = reqEpoch;
+    var attempt = 0;
+    function run() {
+      attempt++;
+      return googleRequestOnce(url, body).then(function (blob) {
+        // v1.6.3 (B9): 유효한 audioContent 를 실제로 받은 뒤에만 글자 수를 기록한다 (실패한 요청은 상한을 앞당기지 않음)
+        recordGoogleUsage(family, s.length);
+        return blob;
+      }, function (err) {
+        if (err && err.code === 'aborted') throw err;
+        if (playing && paused) throw err;   // 일시정지 중 실패 — 재시도하지 않고 버림 (재개 때 새로 요청, v1.5.8 유지)
+        if (attempt <= GOOGLE_RETRY_DELAYS.length && googleRetryable(err)) {
+          return abortableSleep(GOOGLE_RETRY_DELAYS[attempt - 1], epoch).then(function (still) {
+            if (!still) throw abortedError();
+            return run();
+          });
+        }
         throw err;
-      }
-      return res.json();
-    }, function (netErr) {
-      var e2 = new Error('network');
-      e2.code = 'network';
-      e2.cause = netErr;
-      throw e2;
-    }).then(function (data) {
-      if (!data || !data.audioContent) {
-        var e3 = new Error('empty audioContent');
-        e3.code = 'no-audio';
-        throw e3;
-      }
-      return b64ToBlob(data.audioContent, 'audio/mpeg');
-    });
+      });
+    }
+    return run();
   }
 
-  // 무료 AI 음성: POST https://bible-tts.pws72580491.workers.dev/tts { text, voice, rate } → audio/mpeg(MP3)
-  // v1.5.6: rate 는 항상 1.0(SYNTH_RATE) — 배속은 재생할 때 audio.playbackRate 로만 적용한다
-  function requestEdgeAudio(text, voiceName) {
+  // ── AI 음성 합성 요청 — 무료 AI 음성(bible-tts Worker) (v1.6.3: 타임아웃·재시도) ──
+  function edgeRequestOnce(text, voiceName) {
     var body = {
       text: String(text),
       voice: String(voiceName || EDGE_DEFAULT_VOICE),
       rate: SYNTH_RATE
     };
-    return root.fetch(EDGE_TTS_URL, {
+    return fetchWithTimeout(EDGE_TTS_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
-    }).then(function (res) {
-      if (!res || !res.ok) {
-        var err = new Error('HTTP ' + (res ? res.status : '?'));
-        err.status = res ? res.status : 0;
-        err.code = 'http-' + (res ? res.status : '0');
-        throw err;
-      }
+    }, EDGE_TIMEOUT_MS, function (res) {
       var ct = '';
       try { ct = (res.headers && res.headers.get && res.headers.get('content-type')) || ''; } catch (e) {}
       if (ct && String(ct).toLowerCase().indexOf('audio') === -1) {
@@ -555,12 +849,8 @@
       return typeof res.blob === 'function' ? res.blob() : res.arrayBuffer().then(function (ab) {
         return new Blob([ab], { type: 'audio/mpeg' });
       });
-    }, function (netErr) {
-      var e2 = new Error('network');
-      e2.code = 'network';
-      e2.cause = netErr;
-      throw e2;
-    }).then(function (blob) {
+    }).then(function (out) {
+      var blob = out && out.value;
       if (!blob || !blob.size) {
         var e3 = new Error('empty audio');
         e3.code = 'no-audio';
@@ -573,10 +863,32 @@
     });
   }
 
+  function requestEdgeAudio(text, voiceName) {
+    var epoch = reqEpoch;
+    var attempt = 0;
+    function run() {
+      attempt++;
+      return edgeRequestOnce(text, voiceName).then(function (blob) { return blob; }, function (err) {
+        if (err && err.code === 'aborted') throw err;
+        if (playing && paused) throw err;   // v1.5.8: 일시정지 중 실패한 요청은 비우고 재개 때 새로 요청한다
+        if (attempt <= EDGE_RETRY_DELAYS.length && edgeRetryable(err)) {
+          return abortableSleep(EDGE_RETRY_DELAYS[attempt - 1], epoch).then(function (still) {
+            if (!still) throw abortedError();
+            return run();
+          });
+        }
+        throw err;
+      });
+    }
+    return run();
+  }
+
   function googleErrorCode(err) {
     if (err && err.code === 'safe-limit') return 'google-safe-limit';
     if (err && err.status) return 'google-http-' + err.status;
     if (err && err.code === 'no-audio') return 'google-no-audio';
+    if (err && err.code === 'timeout') return 'google-timeout';
+    if (err && (err.code === 'parse' || err.code === 'bad-audio')) return 'google-bad-response';
     if (err && err.code === 'play') return 'google-play';
     return 'google-network';
   }
@@ -584,6 +896,8 @@
   function edgeErrorCode(err) {
     if (err && err.status) return 'edge-http-' + err.status;
     if (err && err.code === 'no-audio') return 'edge-no-audio';
+    if (err && err.code === 'timeout') return 'edge-timeout';
+    if (err && (err.code === 'parse' || err.code === 'bad-audio')) return 'edge-bad-response';
     if (err && err.code === 'play') return 'edge-play';
     return 'edge-network';
   }
@@ -611,30 +925,64 @@
         }
         return { ok: true, blob: blob, cached: false };
       }, function (err) {
-        return { ok: false, err: err || {} };
+        return { ok: false, err: err || {}, key: key };
       });
     });
   }
 
+  // ── <audio> 수명 주기 (v1.6.3 B3 · B5 · B6) ─────────────────────────
+  function detachAudioHandlers(a) {
+    if (!a) return;
+    try { a.onended = null; a.onerror = null; a.onplaying = null; a.onplay = null; a.onpause = null; } catch (e) {}
+  }
+  // 단일 <audio> 를 처음 한 번만 만들어 문서에 붙여 둔다 — 절마다 새로 만들지 않아 디코더·미디어 세션이 절 경계에서 끊기지 않는다
+  function getAudioEl() {
+    if (audioEl) return audioEl;
+    var a = null;
+    try { a = new root.Audio(); } catch (e) { a = null; }
+    if (!a) { try { a = root.document.createElement('audio'); } catch (e2) { a = null; } }
+    if (!a) return null;
+    try { if (a.preload !== undefined) a.preload = 'auto'; } catch (e) {}
+    try { if (a.setAttribute) a.setAttribute('playsinline', ''); } catch (e) {}
+    try {
+      if (root.document && root.document.body && !a.parentNode) {
+        try { if (a.style) a.style.display = 'none'; } catch (e1) {}
+        root.document.body.appendChild(a);
+      }
+    } catch (e) {}
+    audioEl = a;
+    return audioEl;
+  }
+
+  // 재생 오류가 난 캐시 음성 한 건 삭제 (B6) — 다른 캐시는 그대로 둔다
+  function evictCacheKey(key) {
+    if (!key) return;
+    try {
+      if (root.BStore && typeof root.BStore.ttsDel === 'function') {
+        var pr = root.BStore.ttsDel(key);
+        if (pr && typeof pr.catch === 'function') pr.catch(function () {});
+      }
+    } catch (e) {}
+  }
+
   function stopAudio() {
-    if (audio) {
+    var a = audio || audioEl;
+    if (a) {
+      detachAudioHandlers(a);
+      try { a.pause(); } catch (e) {}
       try {
-        audio.onended = null; audio.onerror = null; audio.onplaying = null; audio.onplay = null;
-        audio.onpause = null;   // v1.5.4: 수동 정지·절 전환 시 외부 일시정지로 오인하지 않도록 해제
-        audio.pause();
+        if (a.removeAttribute) a.removeAttribute('src');
+        a.src = '';
+        if (a.load) a.load();
       } catch (e) {}
-      try {
-        if (audio.removeAttribute) audio.removeAttribute('src');
-        audio.src = '';
-        if (audio.load) audio.load();
-      } catch (e) {}
-      audio = null;
     }
     if (audioUrl) {
       try { root.URL.revokeObjectURL(audioUrl); } catch (e) {}
       audioUrl = '';
     }
+    audio = null;
     audioVerse = -1;
+    audioKey = '';
   }
 
   function stopPreviewAudio() {
@@ -650,32 +998,81 @@
     }
   }
 
-  function prefetchVerse(i) {
+  // v1.6.3: 다음 1절이 아니라 최대 PREFETCH_AHEAD(3)절을 순서대로 미리 받아 둔다.
+  //  - 한 번에 한 요청(순차)이라 무료 AI 음성 worker 에 몰리지 않는다
+  //  - stop()·장 전환·절 이동 시 prefetchTicket·gen 이 바뀌어 즉시 멈춘다 (진행 중 요청은 abortAllRequests 가 끊는다)
+  //  - 선요청 실패는 재생 중인 절에 영향을 주지 않으며, Google 선요청이 우회 대상 오류면 절 경계를 기다리지 않고
+  //    바로 우회를 켜고 같은 절을 무료 AI 음성으로 다시 선요청한다
+  function prefetchAheadFrom(center) {
     if (!isCloud()) return;
-    if (effectiveEngine() === 'google' && !apiKey) return;
-    if (i < 0 || i >= items.length) return;
-    var item = items[i];
-    var key = cloudKey(item);
-    if (prefetch.key === key && prefetch.promise) return;
-    prefetch = { key: key, promise: loadAudioSafe(item, key) };
+    var ticket = prefetchTicket;
+    var myGen = gen;
+    function alive() { return ticket === prefetchTicket && myGen === gen && playing && isCloud(); }
+    function step(k) {
+      if (!alive() || k > PREFETCH_AHEAD) return;
+      var j = center + k;
+      if (j >= items.length) return;
+      var item = items[j];
+      if (!item) return;
+      if (effectiveEngine() === 'google' && !apiKey) return;
+      var key = cloudKey(item);
+      if (prefetch[key]) { step(k + 1); return; }
+      var isGoogleKey = key.charAt(0) === 'g';
+      var p = loadAudioSafe(item, key);
+      prefetch[key] = p;
+      p.then(function (res) {
+        if (ticket !== prefetchTicket) return;
+        if (res && res.ok) {
+          if (myGen === gen && playing && !paused) step(k + 1);
+          return;
+        }
+        if (prefetch[key] === p) delete prefetch[key];
+        var err = res && res.err;
+        if (err && err.code === 'aborted') return;
+        if (isGoogleKey && isGoogleFallbackError(err)) {
+          if (isGoogleLimitError(err)) activateGoogleFallback('limit');
+          else if (isGoogleHardError(err)) activateGoogleFallback('error');
+          else activateGoogleSessionFallback('transient');
+          // 우회가 켜지면 effectiveEngine() 이 edge 로 바뀐다 — 같은 자리에서 새 엔진 키로 선요청을 이어 간다
+          if (playing && isCloud()) prefetchAheadFrom(center);
+        }
+      });
+    }
+    step(1);
+  }
+
+  function prunePrefetch(center) {
+    var keep = {};
+    for (var k = center; k <= center + PREFETCH_AHEAD && k < items.length; k++) {
+      if (k >= 0 && items[k]) keep[cloudKey(items[k])] = true;
+    }
+    var keys = [];
+    for (var kk in prefetch) if (Object.prototype.hasOwnProperty.call(prefetch, kk)) keys.push(kk);
+    for (var i = 0; i < keys.length; i++) if (!keep[keys[i]]) delete prefetch[keys[i]];
   }
 
   function failCloud(code) {
     stopSilent();
     releaseWake();
+    syncMediaSession();
     emit();
     emitError(code);
   }
 
   function finishCloudEnd() {
-    playing = false; paused = false; idx = -1;
+    playing = false; paused = false; idx = -1; pending = null;
+    gen++;
+    abortAllRequests();
+    clearPrefetch();
     stopAudio();
     releaseWake();
+    syncMediaSession();
     emit();
     if (handlers.onEnd) { try { handlers.onEnd(endRunStats()); } catch (e) {} }
   }
 
-  function cloudPlayFrom(i) {
+  function cloudPlayFrom(i, opts) {
+    opts = opts || {};
     if (!playing || paused) return;
     if (i >= items.length) { finishCloudEnd(); return; }
     var eff = effectiveEngine();
@@ -684,69 +1081,75 @@
     var myGen = gen;
     var item = items[i];
     var key = cloudKey(item);
-    var p;
-    if (prefetch.key === key && prefetch.promise) {
-      p = prefetch.promise;
-    } else {
+    var p = opts.fresh ? null : (prefetch[key] || null);
+    if (!p) {
       p = loadAudioSafe(item, key);
+      // v1.5.8: 받는 중인 요청을 보관 — 일시정지 후 바로 재개해도 같은 절을 두 번 요청하지 않는다
+      // v1.6.3: 맵(prefetch[key])에 보관해 재개(resume)가 같은 약속을 다시 찾아 쓸 수 있게 한다
+      prefetch[key] = p;
     }
-    // v1.5.8: 받는 중인 요청을 보관 — 일시정지 후 바로 재개해도 같은 절을 두 번 요청하지 않는다
-    prefetch = { key: key, promise: p };
+    pending = { i: i, since: Date.now(), gen: myGen, key: key };
     p.then(function (res) {
       if (myGen !== gen || !playing) return;
       if (paused) {
-        if ((!res || !res.ok) && prefetch.promise === p) prefetch = { key: '', promise: null };
+        // v1.5.8: 일시정지 중 실패한 요청은 비우고(재개 때 새로 요청), 성공한 결과는 보관해 재개 때 재사용한다
+        if ((!res || !res.ok) && prefetch[key] === p) delete prefetch[key];
         return;
       }
-      if (prefetch.promise === p) prefetch = { key: '', promise: null };
       if (!res || !res.ok) {
-        if (eff === 'google' && isGoogleFallbackError(res && res.err)) {
+        if (prefetch[key] === p) delete prefetch[key];
+        if (pending && pending.gen === myGen && pending.i === i) pending = null;
+        var err = res && res.err;
+        if (err && err.code === 'aborted') return;
+        if (eff === 'google' && isGoogleFallbackError(err)) {
           // 재생을 멈추지 않고 무료 AI 음성으로 같은 절부터 이어서 재생
           //  v1.5.6: 월 안전 상한('limit')과 인증·결제·할당량 오류(401·402·403·429, 'error')만 이번 달 지속 우회로 저장하고,
-          //          네트워크·5xx 같은 일시적 오류는 이번 듣기(세션)에서만 우회한다 (저장하지 않아 다음 듣기 때 Google 재시도).
-          var gErr = res && res.err;
+          //          네트워크·5xx·시간 초과·잘린 응답(B4) 같은 일시적 오류는 이번 듣기(세션)에서만 우회한다 (저장하지 않아 다음 듣기 때 Google 재시도).
+          var gErr = err;
           if (isGoogleLimitError(gErr)) activateGoogleFallback('limit');
           else if (isGoogleHardError(gErr)) activateGoogleFallback('error');
           else activateGoogleSessionFallback('transient');
           cloudPlayFrom(i);
           return;
         }
-        failCloud(eff === 'edge' ? edgeErrorCode(res && res.err) : googleErrorCode(res && res.err));
+        failCloud(eff === 'edge' ? edgeErrorCode(err) : googleErrorCode(err));
         return;
       }
-      prefetchVerse(i + 1);
-      startAudio(res.blob, i, myGen, item);
+      if (prefetch[key] === p) delete prefetch[key];
+      if (pending && pending.gen === myGen && pending.i === i) pending = null;
+      prefetchAheadFrom(i);
+      startAudio(res.blob, i, myGen, item, key, res.cached);
     });
   }
 
-  function startAudio(blob, i, myGen, item) {
-    stopAudio();
+  function startAudio(blob, i, myGen, item, key, cached) {
+    if (myGen !== gen || !playing || paused) return;
     var errPlayCode = effectiveEngine() === 'edge' ? 'edge-play' : 'google-play';
+    var a = getAudioEl();
+    if (!a) { failCloud(errPlayCode); return; }
+    detachAudioHandlers(a);
+    if (audio && audio !== a) { try { audio.pause(); } catch (e) {} }
+    var prevUrl = audioUrl;
     var url;
     try { url = root.URL.createObjectURL(blob); } catch (e) { failCloud(errPlayCode); return; }
-    var a = null;
-    try {
-      a = new root.Audio();
-      if (a && a.preload !== undefined) a.preload = 'auto';
-    } catch (e) { a = null; }
-    if (!a) {
-      try { a = root.document.createElement('audio'); } catch (e2) { a = null; }
-    }
-    if (!a) {
-      try { root.URL.revokeObjectURL(url); } catch (e) {}
-      failCloud(errPlayCode);
-      return;
-    }
-    audio = a; audioUrl = url; audioVerse = i;
+    audio = a; audioVerse = i; audioKey = key || '';
+    audioUrl = url; pending = null;
     try { a.src = url; } catch (e) {}
+    // v1.6.3 (B3): 새 소스를 넣은 뒤에야 이전 절의 ObjectURL 을 해제한다 — 재생 중인 URL 을 먼저 끊지 않는다.
+    //              캐시(IndexedDB)의 blob 자체는 건드리지 않는다.
+    if (prevUrl && prevUrl !== url) { try { root.URL.revokeObjectURL(prevUrl); } catch (e) {} }
     // v1.5.6: 합성은 1.0 배속이므로 배속은 여기(재생)에서 한 번만 적용한다. preservesPitch(기본 true)로 음높이는 유지
     // v1.5.7: defaultPlaybackRate 도 함께 설정 — 일부 모바일 브라우저가 재생 시작·로드 때 playbackRate 를 1.0 으로 되돌리는 문제 방지
     try { a.defaultPlaybackRate = a.playbackRate = clampRate(rate); } catch (e) {}
     try { a.preservesPitch = true; a.mozPreservesPitch = true; a.webkitPreservesPitch = true; } catch (e) {}
 
     var started = false;
+    var playAttempt = 0;
+    // 같은 세대에서 이미 재생 오류 후 새로 받아 온 음성이면 다시 한 번 더 새로 받지 않는다 (B6)
+    var errRetried = (lastPlayErrorRetry.gen === myGen && lastPlayErrorRetry.idx === i);
+    function live() { return myGen === gen && playing && audio === a && audioVerse === i; }
     function markStart() {
-      if (myGen !== gen || audio !== a || !playing) return;
+      if (!live()) return;
       if (paused) {
         // v1.5.4: 알림 바·유선 이어폰 등 외부에서 재생이 다시 시작되면 일시정지 상태를 해제로 동기화
         if (a.ended) return;
@@ -757,8 +1160,10 @@
           errStreak = 0;
           markPlayed(i);   // v1.5.6: 이번 듣기에서 실제로 재생한 절로 기록
           noteResume(item);
+          updateMediaMetadata(item, i);
           if (handlers.onVerse) { try { handlers.onVerse(i, item); } catch (e) {} }
         }
+        syncMediaSession();
         emit();
         return;
       }
@@ -767,43 +1172,74 @@
       errStreak = 0;
       markPlayed(i);   // v1.5.6: 이번 듣기에서 실제로 재생한 절로 기록
       noteResume(item);
+      updateMediaMetadata(item, i);
+      syncMediaSession();
       emit();
       if (handlers.onVerse) { try { handlers.onVerse(i, item); } catch (e) {} }
+    }
+    // v1.6.3 (B5): play() 가 재시도 후에도 거부(자동재생·포커스 차단 등) → '듣는 중'으로 보이지 않게 실제 상태를 일시정지로 맞춘다.
+    //              이어 듣기 위치와 현재 절은 그대로 두어 '계속 듣기' 한 번으로 같은 절부터 재생된다.
+    function reflectPlaybackBlocked() {
+      if (myGen !== gen || !playing) return;
+      if (!paused) { paused = true; releaseWake(); }
+      try { a.pause(); } catch (e) {}
+      syncMediaSession();
+      emit();
+    }
+    function attemptPlay() {
+      if (!live() || paused) return;
+      var pr = null;
+      try { pr = a.play(); } catch (e) { failCloud(errPlayCode); return; }
+      if (pr && typeof pr.then === 'function') {
+        pr.then(function () { markStart(); }, function (e) {
+          if (!live() || paused) return;   // 사용자 일시정지·정지로 인한 거부는 그대로 둔다
+          if (e && e.name === 'AbortError') {
+            if (playAttempt < 1) {
+              playAttempt++;
+              setTimeout(function () { if (live() && !paused) attemptPlay(); }, PLAY_ABORT_RETRY_DELAY_MS);
+              return;
+            }
+            reflectPlaybackBlocked();
+            return;
+          }
+          failCloud(errPlayCode);
+        });
+      } else {
+        markStart();
+      }
     }
     a.onplaying = markStart;
     a.onplay = markStart;
     a.onpause = function () {
       // v1.5.4: OS/백그라운드/알림/오디오 포커스 상실로 외부에서 일시정지된 경우 UI 상태를 맞춘다
-      if (myGen !== gen || audio !== a || !playing || paused || a.ended) return;
+      if (!live() || paused || a.ended) return;
       paused = true;
       releaseWake();
+      syncMediaSession();
       emit();
     };
     a.onended = function () {
-      if (myGen !== gen) return;
-      if (audio === a) { audio = null; audioVerse = -1; }
-      if (audioUrl === url) {
-        try { root.URL.revokeObjectURL(url); } catch (e) {}
-        audioUrl = '';
-      }
+      if (myGen !== gen || audio !== a || audioVerse !== i) return;
+      // 이미 다음 절(idx+1)을 받으러 들어간 상태에서 ended 가 또 들어오면 두 번 넘어가지 않는다
+      if (pending && pending.gen === gen && pending.i === i + 1) return;
+      pending = null;
+      // v1.6.3 (B3): ObjectURL 은 다음 절의 새 소스를 넣을 때(또는 stopAudio 에서) 해제한다
       if (!playing || paused) return;
       cloudPlayFrom(i + 1);
     };
     a.onerror = function () {
-      if (myGen !== gen) return;
+      if (myGen !== gen || audio !== a || audioVerse !== i) return;
+      // v1.6.3 (B6): 재생 오류가 난 음성은 캐시에서 지우고, 같은 절을 한 번 새로 받아 다시 시도한다
+      var badKey = key || '';
+      if (badKey) evictCacheKey(badKey);
+      if (audioKey === badKey) audioKey = '';
+      if (!errRetried) {
+        lastPlayErrorRetry = { gen: myGen, idx: i };
+        if (playing && !paused) { cloudPlayFrom(i, { fresh: true }); return; }
+      }
       failCloud(errPlayCode);
     };
-    var pr = null;
-    try { pr = a.play(); } catch (e) { failCloud(errPlayCode); return; }
-    if (pr && typeof pr.then === 'function') {
-      pr.then(function () { markStart(); }, function (e) {
-        if (myGen !== gen) return;
-        if (e && e.name === 'AbortError') return;   // 일시정지·정지로 인한 중단은 무시
-        failCloud(errPlayCode);
-      });
-    } else {
-      markStart();
-    }
+    attemptPlay();
   }
 
   // ── 기기 내장: 본문 읽기 ─────────────────────────────────────────────
@@ -863,6 +1299,7 @@
   function start(list, startIndex, opts) {
     if (!isSupported()) return false;
     opts = opts || {};
+    setupMediaSession();
     stopSilent();
     items = (list || []).filter(function (x) { return x && String(x.text || '').trim(); });
     if (!items.length) return false;
@@ -872,8 +1309,12 @@
     chapterBook = opts.book != null ? opts.book : 0;
     chapterNo = opts.chapter != null ? opts.chapter : 0;
     chapterVer = opts.ver != null ? String(opts.ver) : '';   // v1.5.6: 번역본별 캐시 분리
+    chapterBookName = opts.bookName != null ? String(opts.bookName) : '';        // v1.6.3: MediaSession 제목용
+    chapterTransName = opts.translationName != null ? String(opts.translationName) : '';   // v1.6.3: MediaSession 앨범용
     // v1.5.6: 새로 듣기를 시작할 때마다 일시적(세션) 우회를 풀어 Google 을 다시 시도한다. 이번 달 지속 우회(limit·error)는 그대로.
-    clearGoogleSessionFallback();
+    // v1.6.3 (B8): 장 자동 넘김(keepSessionFallback:true)에서는 이번 듣기의 일시 우회를 그대로 유지한다 —
+    //              장이 바뀔 때마다 Google 을 다시 시도해 503→우회·안내 토스트를 반복하지 않게. 수동으로 듣기를 시작할 때만 해제.
+    if (!opts.keepSessionFallback) clearGoogleSessionFallback();
     played = {}; playedCount = 0; runTotal = items.length; lastRun = null;
     acquireWake();
     gen++;
@@ -898,6 +1339,7 @@
         fallbackNoticeShown = true;
         if (handlers.onFallback) { try { handlers.onFallback({ reason: googleFallbackReason || 'limit', to: 'edge' }); } catch (e) {} }
       }
+      syncMediaSession();
       emit();
       cloudPlayFrom(idx);
       return true;
@@ -905,6 +1347,7 @@
 
     previewUtter = null;
     try { synth.cancel(); } catch (e) {}
+    syncMediaSession();
     // cancel 직후 일부 브라우저에서 바로 speak 가 무시되는 문제 회피용 짧은 지연
     setTimeout(function () {
       if (myGen === gen && playing && !paused) speakFrom(idx);
@@ -916,16 +1359,20 @@
   function stopSilent() {
     gen++;
     previewUtter = null;
-    prefetch = { key: '', promise: null };
+    abortAllRequests();     // v1.6.3 (B1): 진행 중인 요청·재시도 백오프를 실제로 끊는다 (err.code='aborted' → 우회·재시도 없음)
+    clearPrefetch();        // v1.6.3: 앞으로 받아 두던 3절 선요청도 버린다
+    pending = null;
     stopAudio();
     stopPreviewAudio();
     try { if (synth) synth.cancel(); } catch (e) {}
     playing = false; paused = false; idx = -1;
+    syncMediaSession();
   }
 
   function stop() {
     stopSilent();
     releaseWake();
+    syncMediaSession();
     emit();
   }
 
@@ -941,6 +1388,7 @@
       try { synth.cancel(); } catch (e) {}
     }
     releaseWake();
+    syncMediaSession();
     emit();
   }
 
@@ -950,7 +1398,9 @@
     stopPreviewAudio();   // v1.5.8: 미리 듣기와 본문이 겹쳐 들리지 않게
     acquireWake();
     if (isCloud()) {
+      syncMediaSession();
       emit();
+      prefetchAheadFrom(idx);   // v1.6.3: 일시정지 때문에 멈췄던 3절 선요청 체인을 재개와 함께 다시 이어 간다
       if (audio && audioVerse === idx && !audio.ended) {
         var pr = null;
         try { pr = audio.play(); } catch (e) { cloudPlayFrom(idx); return; }
@@ -966,6 +1416,7 @@
     gen++;
     var myGen = gen;
     var at = idx;
+    syncMediaSession();
     setTimeout(function () { if (myGen === gen && playing && !paused) speakFrom(at); }, 60);
     emit();
   }
@@ -997,15 +1448,23 @@
   }
 
   // ── 음성 미리 듣기 ───────────────────────────────────────────────────
+  // v1.6.3 (B7): 미리 듣기 실패는 'preview-' 접두사 오류 코드로 알린다 — app.js 가 본문 듣기 오류와 구분해
+  //              ttsPos(듣던 장·절)·자동 넘김·100% 완독 판정을 건드리지 않는다.
+  //              미리 듣기 때문에 잠시 멈춰 둔 본문 듣기는 실패하면 원래대로 이어서 듣게 한다.
+  function previewFailed(code) {
+    emitError('preview-' + code);
+    if (playing && paused && isCloud() && !previewAudio) resume();
+  }
+
   function playPreviewBlob(blob, myGen, errCode, useRate) {
     if (myGen !== previewGen) return;
     var url;
-    try { url = root.URL.createObjectURL(blob); } catch (e) { emitError(errCode); return; }
+    try { url = root.URL.createObjectURL(blob); } catch (e) { previewFailed(errCode); return; }
     previewUrl = url;
     var a = null;
     try { a = new root.Audio(); } catch (e) { a = null; }
     if (!a) { try { a = root.document.createElement('audio'); } catch (e2) { a = null; } }
-    if (!a) { stopPreviewAudio(); emitError(errCode); return; }
+    if (!a) { stopPreviewAudio(); previewFailed(errCode); return; }
     previewAudio = a;
     try { a.src = url; } catch (e) {}
     // v1.5.6: 미리 듣기도 합성은 1.0 배속이라 재생할 때 배속을 적용한다
@@ -1016,12 +1475,12 @@
     a.onerror = function () {
       if (previewAudio !== a || myGen !== previewGen) return;
       stopPreviewAudio();
-      emitError(errCode);
+      previewFailed(errCode);
     };
     var pr = null;
-    try { pr = a.play(); } catch (e) { stopPreviewAudio(); emitError(errCode); return; }
+    try { pr = a.play(); } catch (e) { stopPreviewAudio(); previewFailed(errCode); return; }
     if (pr && typeof pr.then === 'function') {
-      pr.catch(function () { if (previewAudio === a && myGen === previewGen) { stopPreviewAudio(); emitError(errCode); } });
+      pr.catch(function () { if (previewAudio === a && myGen === previewGen) { stopPreviewAudio(); previewFailed(errCode); } });
     }
   }
 
@@ -1039,7 +1498,7 @@
           playPreviewBlob(blob, emyGen, 'edge-play', er);
         }, function (err) {
           if (emyGen !== previewGen) return;
-          emitError(edgeErrorCode(err));
+          previewFailed(edgeErrorCode(err));
         });
         return true;
       } catch (e) { return false; }
@@ -1058,7 +1517,7 @@
           playPreviewBlob(blob, myGen, 'google-play', r);
         }, function (err) {
           if (myGen !== previewGen) return;
-          emitError(googleErrorCode(err));
+          previewFailed(googleErrorCode(err));
         });
         return true;
       } catch (e) { return false; }
@@ -1085,11 +1544,14 @@
 
   function errorMessage(code) {
     code = String(code || '');
+    if (/^preview-/.test(code)) code = code.slice(8);   // v1.6.3 (B7): 미리 듣기 오류도 같은 문구로 안내
     if (code === 'edge-http-400') return '무료 AI 음성 요청 오류(400) · 잠시 후 다시 시도해 주세요';
     if (code === 'edge-http-429') return '무료 AI 음성 서버가 잠시 바쁩니다(429) · 잠시 후 다시 시도하거나 기기 내장 음성으로 바꿔 주세요';
     if (/^edge-http-5/.test(code)) return '무료 AI 음성 서버 오류(' + code.slice(-3) + ') · 잠시 후 다시 시도하거나 기기 내장 음성으로 바꿔 주세요';
     if (/^edge-http-/.test(code)) return '무료 AI 음성 요청 오류(' + code.slice(-3) + ') · 잠시 후 다시 시도해 주세요';
     if (code === 'edge-no-audio') return '무료 AI 음성이 음성을 반환하지 않았습니다 · 다시 시도해 주세요';
+    if (code === 'edge-timeout') return '무료 AI 음성 응답이 너무 늦습니다 · 잠시 후 다시 시도해 주세요';
+    if (code === 'edge-bad-response') return '무료 AI 음성 응답이 불완전했습니다 · 다시 시도해 주세요';
     if (code === 'edge-network') return '무료 AI 음성 서버에 연결하지 못했습니다 · 인터넷 연결을 확인해 주세요';
     if (code === 'edge-play') return '무료 AI 음성 음성을 재생하지 못했습니다 · 다시 시도해 주세요';
     if (/^edge-/.test(code)) return '무료 AI 음성 오류 · 잠시 후 다시 시도해 주세요';
@@ -1103,6 +1565,8 @@
     if (code === 'google-http-429') return 'Google TTS 무료 할당량을 초과했습니다(429) · 무료 AI 음성으로 자동 전환합니다';
     if (/^google-http-5/.test(code)) return 'Google TTS 서버 오류(' + code.slice(-3) + ') · 잠시 후 다시 시도해 주세요';
     if (code === 'google-no-audio') return 'Google TTS가 음성을 반환하지 않았습니다 · 다시 시도해 주세요';
+    if (code === 'google-timeout') return 'Google TTS 응답이 너무 늦습니다 · 잠시 후 다시 시도해 주세요';
+    if (code === 'google-bad-response') return 'Google TTS 응답이 불완전했습니다 · 다시 시도해 주세요';
     if (code === 'google-network') return 'Google TTS에 연결하지 못했습니다 · 인터넷 연결을 확인해 주세요';
     if (code === 'google-play') return 'Google TTS 음성을 재생하지 못했습니다 · 다시 시도해 주세요';
     return 'Google TTS 오류 · 잠시 후 다시 시도해 주세요';
@@ -1112,6 +1576,7 @@
 
   function init(h) {
     handlers = h || {};
+    setupMediaSession();   // v1.6.3 (B3): 잠금화면·알림 미디어 컨트롤 (지원하지 않는 브라우저는 조용히 건너뜀)
     if (deviceSupported) {
       bindVoices();
       refreshVoices();
@@ -1152,6 +1617,7 @@
       if (next === apiKey) return;
       apiKey = next;
       clearGoogleSessionFallback();
+      clearPrefetch();   // v1.6.3: 옛 키로 받아 두던 선요청은 버린다
       if (googleFallback && googleFallbackReason === 'error') {
         root.BTTS.retryGoogle();   // 지속 우회 기록만 해제(글자 수 유지) + onUsage 로 설정 화면 갱신
       } else if (handlers.onUsage) {
@@ -1196,7 +1662,7 @@
       var rec = loadGoogleUsage();
       rec.fallback = false; rec.fallbackReason = '';
       saveGoogleUsage(rec);
-      prefetch = { key: '', promise: null };
+      clearPrefetch();
       if (handlers.onUsage) { try { handlers.onUsage(); } catch (e) {} }
       return rec;
     },
@@ -1227,7 +1693,7 @@
     EDGE_URL: EDGE_TTS_URL,
     PREVIEW_TEXT: PREVIEW_TEXT,
     errorMessage: errorMessage,
-    clearPrefetch: function () { prefetch = { key: '', promise: null }; },
+    clearPrefetch: clearPrefetch,
     preview: preview
   };
 })(typeof window !== 'undefined' ? window : globalThis);
