@@ -1,4 +1,6 @@
-# 📖 신구약 성경읽기 v1.6.3
+# 📖 신구약 성경읽기 v1.6.4
+
+**v1.6.4 변경:** 화면보다 긴 절(예: 쉬운성경 큰 글씨의 고린도후서 7:11)을 들을 때 윗부분이 앱바에 잘리고 아랫부분이 듣기 바에 가려 정지된 화면만 보이던 문제를 고쳤습니다. ① 음성 엔진(`js/tts.js`)이 **재생 진행률 `onProgress(ratio 0~1, { index, item, currentTime, duration, engine })`** 을 알려 주고(AI 음성은 단일 `<audio>` 의 `timeupdate` + 120ms 타이머, 기기 내장 음성은 `onboundary(charIndex)` 또는 글자 수·배속 기반 추정 타이머), ② 긴 절이 시작되면 **맨 윗부분을 상단 앱바 바로 아래에 맞추고** 진행률 **0~8% 는 맨 위에서 머물다가 8%~88% 구간에서 부드럽게(완만한 S자) 내려** 절 아랫부분이 듣기 바 위에 드러나게 하며 **88%~100% 는 맨 아래에서 머뭅니다**. ③ 듣는 동안 **사용자가 직접 스크롤하면 그 절에서는 자동 스크롤을 멈추고** 다음 절부터 다시 켭니다. 화면보다 짧은 절은 기존처럼 가운데 정렬만 합니다. 자세한 내용은 맨 아래 「22. v1.6.4」를 보세요.
 
 **v1.6.3 변경:** 소리 내어 읽기(AI 음성)가 **간혹 이유 없이 멈추던 원인을 전부 고치고 백그라운드 재생을 보강**했습니다. ① 요청에 **타임아웃**(Google 9초 · 무료 AI 음성 22초)과 `AbortController`를 넣어 응답 없는 요청 하나로 재생 전체가 멈추지 않게 하고, ② 일시 오류는 **재시도**(Google 1회 → 안내와 함께 무료 AI 음성 우회, 무료 AI 음성 2회)한 뒤에만 정지합니다. ③ 절마다 새 `Audio()`를 만들지 않고 **하나의 `<audio>`를 재사용**하며 **MediaSession**(잠금화면·알림 제목 `책 장장 절절`·재생/일시정지/이전·다음 절)을 지원하고, ④ 잘린 응답·손상된 음성·HTTP 400/404도 이번 듣기만 무료 AI 음성으로 우회하며, ⑤ `play()`의 `AbortError`는 한 번 재시도 후 실제 일시정지 상태로 표시, ⑥ 재생 오류가 난 캐시 음성은 지우고 새로 받아 재시도, ⑦ 설정의 **미리 듣기 실패가 듣고 있던 위치(`ttsPos`)를 지우지 않게** 분리, ⑧ 장 자동 넘김은 이번 듣기의 일시 우회를 유지, ⑨ Google 글자 수는 **유효한 음성을 받은 뒤에만** 기록, ⑩ 화면 복귀 시 멈춘 재생을 살피는 **워치독**, 그리고 **앞으로 3절까지 미리 받기**(순차)를 넣었습니다. 자세한 내용은 맨 아래 「21. v1.6.3」을 보세요.
 
@@ -94,7 +96,7 @@
 index.html          앱 셸 (읽기·목차·통독·검색·보관함·설정 시트)
 style.css           테마(라이트/세피아/다크)와 반응형 스타일
 manifest.json       PWA 매니페스트 (이름 신구약 성경읽기 / 단축명 성경읽기 / standalone)
-sw.js               서비스 워커 — 앱 셸·본문 오프라인 캐시 (korea-bible-v1.6.3)
+sw.js               서비스 워커 — 앱 셸·본문 오프라인 캐시 (korea-bible-v1.6.4)
 vercel.json         Vercel 배포용 캐시 헤더
 data/krv.json       성경전서 개역한글판 66권 1,189장 31,101절 (경량 구조)
 js/books.js         66권 메타데이터 + 책 별칭(약어·영문) 테이블
@@ -102,8 +104,8 @@ js/store.js         localStorage(설정·읽음 횟수/연도별·날짜별 kb.r
 js/parser.js        내 성경 파일 파서 (JSON/JSONL/TXT)
 js/plan.js          365일 통독표 생성 (1,189장 고른 분배) + 몇 독(회독·연간) 표시 문구 헬퍼(yearRoundText·totalRoundText·yearReadsText·weekReadsText)
 js/rj-plan.js       v1.6.0 리딩지져스 45주 성경통독표 데이터 (45주 × 6일 = 270일차 · 66권 1,189장을 한 번씩 · 주차별 volume·lesson·title) + 날짜 계산(dayNumberFor · firstReadingDate · dateForDay · isRestDay — 일요일 제외 주 6일)
-js/tts.js           Web Speech API TTS + 무료 AI 음성(Edge TTS Worker) + Google Cloud TTS(합성·캐시·prefetch·Audio 재생 · v1.6.3 타임아웃·재시도·단일 <audio> 재사용·MediaSession·3절 선버퍼링·워치독·미리 듣기 오류 격리·ttsDel 캐시 삭제 · v1.5.3 월간 안전 상한 카운터·자동 전환 · v1.5.4 백그라운드·외부 일시정지 상태 동기화 · v1.5.6 합성 1.0 배속+재생 playbackRate 배속, 번역본별 캐시 키, 일시적 오류 세션 우회·retryGoogle, 재생 절 수(onEnd stats) · v1.5.7 캐시 키에 절 본문 텍스트 해시(textHash), defaultPlaybackRate 배속 유지, API 키 변경 시 오류 우회 자동 해제 · v1.5.8 받는 중 선요청(prefetch) 보관으로 일시정지 후 재개 중복 요청 방지, resume 시 미리 듣기 중지·이전 요청 콜백 무시 · v1.6.0 버전 표기 1.6.0 · v1.6.1 자동 읽음 100% 기준(READ_MIN_RATIO 1.0 · playedCount >= total), 장별 재생 절 누적 합산(kb.ttsPlayed.v1 · BStore.ttsPlayedGet/Add/Clear · 번역본 ver 안전장치), 버전 표기 1.6.1) + WakeLock
-js/app.js           UI 컨트롤러 전체 (v1.6.3: 미리 듣기 실패는 토스트만(ttsPos 유지)·자동 장 넘김 replaceState·MediaSession 이름·keepSessionFallback / v1.5.0: 본문 글꼴 6종 지연 로드·글꼴 선택 시트 / v1.5.1: 자동 스크롤 장 끝 10초 대기 / v1.5.2: 새 장 시작 10초 대기 / v1.5.3: Google 음성 월간 사용 글자 수·안전 상한 표시·자동 전환 안내·사용량 초기화 / v1.5.4: 버전 표기 1.5.4 / v1.5.5: 상단 진행 막대를 현재 책의 장 진행률로 / v1.5.6: 리뷰 버그 14건 수정 — 메모 초안 보존·번역본 전환 시 읽기 화면 동기화·읽음 배지 동기화·북마크 토스트·뒤로가기 history·자동 넘김 시 화면 유지·통독표 체크 해제 1회 차감·백업 복원 읽음 횟수 보존·절 화면 낭독기 라벨·개인정보 문구 / v1.5.7: 버전 표기 1.5.7 / v1.5.8: 사용 중인 번역본 삭제 시 듣기 정지·선요청 비움, 백업 복원 시 엔진이 바뀌면 듣기 정지·다른 화면에서 복원해도 읽기 화면 갱신 · v1.5.9: 진도 카드에 이번 주 읽은 장수(rs-week-total · Plan.weekReadsText) 표시, 백업 복원 시 날짜별 기록(days) 병합, 버전 표기 1.5.9 · v1.6.0: 리딩지져스 45주 통독표(planMode·rjStart 설정, 전환 세그먼트, 인트로 카드, 주차 헤더·일차 행·오늘 카드, 일요일 휴식·보충일 안내와 오늘 일차로 스크롤, 백업에 plan.mode·plan.rjStart 포함·기존 백업 호환), 버전 표기 1.6.0 · v1.6.1: 자동 읽음 100% 기준, 이어 듣기 합산 통계(onEnd stats.played 합산 절 수), 읽음 +1 완료 시 그 장 누적 삭제(Store.ttsPlayedClear), 버전 표기 1.6.1 · v1.6.2: 왼쪽 아래 자동 읽기 플로팅 버튼(#tts-fab — #btn-listen-top 스피커 제거, 같은 시작/이어 듣기 핸들러), 버전 표기 1.6.2)
+js/tts.js           Web Speech API TTS + 무료 AI 음성(Edge TTS Worker) + Google Cloud TTS(합성·캐시·prefetch·Audio 재생 · v1.6.3 타임아웃·재시도·단일 <audio> 재사용·MediaSession·3절 선버퍼링·워치독·미리 듣기 오류 격리·ttsDel 캐시 삭제 · v1.5.3 월간 안전 상한 카운터·자동 전환 · v1.5.4 백그라운드·외부 일시정지 상태 동기화 · v1.5.6 합성 1.0 배속+재생 playbackRate 배속, 번역본별 캐시 키, 일시적 오류 세션 우회·retryGoogle, 재생 절 수(onEnd stats) · v1.5.7 캐시 키에 절 본문 텍스트 해시(textHash), defaultPlaybackRate 배속 유지, API 키 변경 시 오류 우회 자동 해제 · v1.5.8 받는 중 선요청(prefetch) 보관으로 일시정지 후 재개 중복 요청 방지, resume 시 미리 듣기 중지·이전 요청 콜백 무시 · v1.6.0 버전 표기 1.6.0 · v1.6.1 자동 읽음 100% 기준(READ_MIN_RATIO 1.0 · playedCount >= total), 장별 재생 절 누적 합산(kb.ttsPlayed.v1 · BStore.ttsPlayedGet/Add/Clear · 번역본 ver 안전장치), 버전 표기 1.6.1) + WakeLock · v1.6.4 onProgress(ratio 0~1, {index,item,currentTime,duration,engine}) 진행률 콜백 — AI 음성 timeupdate + 120ms 타이머(일시정지·정지·종료·오류·절 전환 시 중단, duration 유한·양수일 때만), 기기 음성 onboundary(charIndex) 또는 200ms 추정 타이머
+js/app.js           UI 컨트롤러 전체 (v1.6.3: 미리 듣기 실패는 토스트만(ttsPos 유지)·자동 장 넘김 replaceState·MediaSession 이름·keepSessionFallback / v1.5.0: 본문 글꼴 6종 지연 로드·글꼴 선택 시트 / v1.5.1: 자동 스크롤 장 끝 10초 대기 / v1.5.2: 새 장 시작 10초 대기 / v1.5.3: Google 음성 월간 사용 글자 수·안전 상한 표시·자동 전환 안내·사용량 초기화 / v1.5.4: 버전 표기 1.5.4 / v1.5.5: 상단 진행 막대를 현재 책의 장 진행률로 / v1.5.6: 리뷰 버그 14건 수정 — 메모 초안 보존·번역본 전환 시 읽기 화면 동기화·읽음 배지 동기화·북마크 토스트·뒤로가기 history·자동 넘김 시 화면 유지·통독표 체크 해제 1회 차감·백업 복원 읽음 횟수 보존·절 화면 낭독기 라벨·개인정보 문구 / v1.5.7: 버전 표기 1.5.7 / v1.5.8: 사용 중인 번역본 삭제 시 듣기 정지·선요청 비움, 백업 복원 시 엔진이 바뀌면 듣기 정지·다른 화면에서 복원해도 읽기 화면 갱신 · v1.5.9: 진도 카드에 이번 주 읽은 장수(rs-week-total · Plan.weekReadsText) 표시, 백업 복원 시 날짜별 기록(days) 병합, 버전 표기 1.5.9 · v1.6.0: 리딩지져스 45주 통독표(planMode·rjStart 설정, 전환 세그먼트, 인트로 카드, 주차 헤더·일차 행·오늘 카드, 일요일 휴식·보충일 안내와 오늘 일차로 스크롤, 백업에 plan.mode·plan.rjStart 포함·기존 백업 호환), 버전 표기 1.6.0 · v1.6.1: 자동 읽음 100% 기준, 이어 듣기 합산 통계(onEnd stats.played 합산 절 수), 읽음 +1 완료 시 그 장 누적 삭제(Store.ttsPlayedClear), 버전 표기 1.6.1 · v1.6.2: 왼쪽 아래 자동 읽기 플로팅 버튼(#tts-fab — #btn-listen-top 스피커 제거, 같은 시작/이어 듣기 핸들러), 버전 표기 1.6.2) · v1.6.4 긴 절 음성 진행률 연동 스크롤(ttsScrollOnVerse·ttsScrollOnProgress·ttsScrollBounds·ttsScrollSet·bindTtsScrollYield — 긴 절만 topBound 정렬 후 8%~88% 구간에서 진행률 따라 이동, 짧은 절은 가운데 정렬 유지, 사용자 스크롤 시 그 절 양보, ttsAutoScroll OFF·일시정지·비읽기 화면·오버레이 열림 시 정지), 버전 표기 1.6.4
 icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon / favicon
 ```
 
@@ -144,7 +146,7 @@ icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon /
   `assetlinks.json`은 배포 도메인과 서명 키 SHA-256이 정해지면 기존 Deliv APK 빌드 절차와
   같은 방식으로 추가하면 됩니다.
 - 버전을 올릴 때는 `sw.js`의 `VERSION`과 `CACHE_NAME`을 함께 올려야 새 파일이 캐시됩니다.
-  (현재 `v1.6.3` — `manifest.json`의 `version`, 설정 화면 정보의 `v1.6.3`, `js/app.js`의 `APP_VERSION`도 함께 표기)
+  (현재 `v1.6.4` — `manifest.json`의 `version`, 설정 화면 정보의 `v1.6.4`, `js/app.js`의 `APP_VERSION`도 함께 표기)
 
 ---
 
@@ -373,3 +375,22 @@ icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon /
 13. **버전** — `v1.6.3` / 서비스 워커 캐시 `korea-bible-v1.6.3`(`sw.js` VERSION), `manifest.json` version 1.6.3, `APP_VERSION` 1.6.3.
 
 > **플랫폼 한계(정직 안내):** TWA/Chrome 웹 계층은 단일 `<audio>` 재사용·MediaSession·3절 선버퍼링·타임아웃/재시도로 절 경계 끊김과 영구 정지를 크게 줄이지만, Android 가 백그라운드 페이지를 동결·종료하거나 Doze 를 거는 것을 **100% 막을 수는 없습니다**. 화면을 꺼도 확실히 이어 듣는 것은 네이티브 Foreground Service 앱의 영역입니다.
+
+---
+
+## 22. v1.6.4 긴 절 음성 진행률 연동 스크롤 (v1.6.3 위에 추가)
+
+2026-12-30 사용자가 쉬운성경 큰 글씨의 고린도후서 7:11 화면을 보며 "듣기에서 화면에 꽉차 아랫부분이 안보여서 다 읽히기까지 정지된 화면이 보이다가 다 읽히면 다음 절로 넘어가게 되는데"라고 해, 고른 방식(`🌊 음성 진행률 맞춰 부드럽게 내리기 (추천)`)을 구현했습니다. 화면보다 긴 절은 듣는 동안 절 아랫부분이 영원히 안 보이다가 다음 절로 넘어가는 문제가 있었습니다.
+
+1. **음성 진행률 콜백 (`js/tts.js`)** — `TTS.init({ …, onProgress })` 에 `onProgress(ratio, info)` 를 추가했습니다. `ratio` 는 0~1 로 제한하고, `info` 는 `{ index, item, currentTime, duration, engine }` 입니다(같은 절·같은 비율의 중복 알림은 생략).
+   - **AI 음성(무료 AI 음성 · Google Cloud)** — v1.6.3 의 단일 `<audio>` 에 `ontimeupdate` 핸들러를 달고, 재생 중에는 120ms 간격 타이머로 한 번 더 알려 스크롤이 끊겨 보이지 않게 했습니다. 둘 다 v1.6.3 의 `live()` 가드(`myGen === gen && playing && audio === a && audioVerse === i`)와 `paused` 검사를 거치며, `detachAudioHandlers(a)` 가 `ontimeupdate` 를 지우고 진행률 타이머도 즉시 멈춥니다(일시정지·정지·종료·오류·절 전환·이어 듣기 위치 이동 때). `duration` 이 `0`·`NaN`·`Infinity` 이면 아무것도 알리지 않습니다.
+   - **기기 내장 음성(Web Speech)** — `utter.onboundary` 가 `charIndex` 를 주면 `charIndex ÷ 글자 수`(0~1)로 알리고, `onboundary` 가 오지 않는 기기에서는 글자 수 ÷ (5.5자/초 × 배속)으로 예상 길이를 잡아 200ms 간격 추정 타이머로 알립니다(최대 0.98). 어느 쪽이든 절이 끝나거나 일시정지·정지·오류·절이 바뀌면 타이머를 즉시 멈춥니다.
+   - v1.6.3 의 타임아웃·재시도·단일 `<audio>` 재사용·ObjectURL 해제 순서·MediaSession·3절 미리 받기·캐시 삭제·미리 듣기 격리·`keepSessionFallback` 은 그대로입니다.
+2. **보이는 읽기 영역 계산 (`js/app.js`)** — `topBound` = 상단 앱바(`#appbar`) + 진행 막대(`.progress-line`) 아래 + 여백 14px, `bottomBound` = `#tts-bar` 가 보이면 그 위(없으면 `#bottom-nav` 위) − 여백 14px, `visibleHeight = max(80, bottomBound − topBound)` 입니다. 실제 스크롤 컨테이너는 `#reader-scroll` 이며(창이 아니라 요소 스크롤), 요소가 없을 때만 창 스크롤로 대체합니다.
+3. **긴 절 (`절 높이 > visibleHeight`)**
+   - **절 시작(`onVerse`)** — `block: 'center'`(위·아래를 모두 잘라 냄) 대신 **절 맨 윗부분을 `topBound` 에 맞춥니다**(이 이동만 `behavior: 'smooth'`).
+   - **진행률(`onProgress`)** — `maxScroll = 절 높이 − visibleHeight`. 진행률 0~8% 는 맨 위에서 머물고, 8%~88% 구간은 완만한 S자(`t²(3−2t)`)로 `0 → maxScroll` 만큼 내리며, 88%~100% 는 맨 아래에서 머뭅니다. 목표 위치는 `현재 scrollTop + (절 rect.top − topBound) + maxScroll × f` 로 매번 다시 계산해 어느 위치에서든 스스로 보정되고, 진행률 추적 중에는 `.reader-scroll` 의 CSS `scroll-behavior: smooth` 를 잠시 꺼서 즉시 위치를 맞춥니다. 88% 시점에 절 아랫부분이 듣기 바 위 `bottomBound` 에 딱 닿습니다.
+4. **짧은 절 (`절 높이 ≤ visibleHeight`)** — v1.6.3 과 같이 `scrollIntoView({ block: 'center', behavior: 'smooth' })` 로 가운데 정렬만 하고, 진행률이 와도 움직이지 않습니다.
+5. **사용자 수동 스크롤 양보** — `#reader-scroll` 에서 `touchstart` · `wheel` · `pointerdown` 이 오면 그 절에서는 진행률 스크롤을 멈추고(`ttsScroll.manual`), 다음 절 `onVerse` 에서 다시 켭니다.
+6. **가드** — `settings.ttsAutoScroll` 이 OFF 이면 시작 이동도 진행률 스크롤도 하지 않고, `activeView !== 'reader'`(목차·통독·검색·보관함), 일시정지, 정지 상태, 또는 설정·절 시트 같은 오버레이가 열려 있을 때는 움직이지 않습니다. 장 전환(`renderReader`), 정지(`stopTts`, `onState`), 정지 상태 전환 때 진행률 스크롤 상태를 정리하고, 다시 그려진 절과 연결이 끊긴 요소(`isConnected === false`)는 무시합니다.
+7. **버전** — `v1.6.4` / 서비스 워커 캐시 `korea-bible-v1.6.4`(`sw.js` VERSION), `manifest.json` version 1.6.4, `APP_VERSION` 1.6.4, `index.html` meta·배지 `v1.6.4`.
