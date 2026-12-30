@@ -1,5 +1,5 @@
-/* 저장소 계층 — 설정·읽음(장별 횟수·연도별 횟수·날짜별 횟수)·표시·이어 듣기 위치·장별 재생 절 누적·Google TTS 월간 사용량(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
-   신구약 성경읽기 v1.6.7 */
+/* 저장소 계층 — 설정·읽음(장별 횟수·연도별 횟수·날짜별 횟수)·표시·이어 듣기 위치(구약·신약 별도 v1.7.0)·장별 재생 절 누적·Google TTS 월간 사용량(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
+   신구약 성경읽기 v1.7.0 */
 (function (root) {
   'use strict';
 
@@ -9,7 +9,7 @@
     marks: 'kb.marks.v1',
     plan: 'kb.plan.v1',
     customMeta: 'kb.custom.meta.v1',
-    ttsResume: 'kb.ttsResume.v1',     // v1.3.1: 소리 듣기 이어 듣기 위치 { book, chapter, verse, ts }
+    ttsResume: 'kb.ttsResume.v1',     // v1.3.1: 소리 듣기 이어 듣기 위치 { book, chapter, verse, ts } · v1.7.0: byTest { OT, NT } 구약·신약 별도 위치
     ttsPlayed: 'kb.ttsPlayed.v1',     // v1.6.1: 장별 실제 재생한 절 누적 { "1:1": { ver, total, verses: [1,2,…], ts } }
     googleUsage: 'kb_google_tts_usage' // v1.5.3: Google Cloud TTS 월간 글자 수·자동 전환 상태
   };
@@ -564,22 +564,70 @@
 
   function ttsPruneNow(max) { return ttsPrune(max || TTS_MAX); }
 
-  // ── 소리 듣기 이어 듣기 위치 (v1.3.1) ─────────────────────────────
-  // 마지막으로 듣던 절 { book, chapter, verse, ts } — localStorage 키 kb.ttsResume.v1
-  function getTtsResume() {
-    var v = load(KEYS.ttsResume, null);
+  // ── 소리 듣기 이어 듣기 위치 (v1.3.1 · v1.7.0 구약/신약 분리) ─────────
+  // localStorage 키 kb.ttsResume.v1 — 한 키 안에 전역 위치와 약속별 위치를 함께 둔다:
+  //   { book, chapter, verse, ts,                            ← 마지막으로 듣던 절 (전역 · 예전 버전과 같은 자리)
+  //     byTest: { OT: { book, chapter, verse, ts } | null,   ← v1.7.0: 구약(1~39권)에서 마지막으로 듣던 절
+  //               NT: { book, chapter, verse, ts } | null } } ← v1.7.0: 신약(40~66권)에서 마지막으로 듣던 절
+  //  - getTtsResume(book): book(1~66)을 주면 그 책이 속한 약속의 위치를 돌려준다. 약속별 위치가 아직 없으면(업그레이드 직후)
+  //      전역 위치가 같은 약속일 때만 그 위치를 쓴다. book 을 주지 않으면 기존처럼 전역 위치를 돌려준다.
+  //  - setTtsResume(pos): 전역 위치와 그 약속 자리를 함께 새로 쓴다 (다른 약속 자리는 그대로).
+  //  - clearTtsResume(book): book 이 있으면 그 약속 자리만, 없으면 전역·약속별 모두 지운다 (기존 호출 호환).
+  function testamentOfBook(b) { return b <= 39 ? 'OT' : 'NT'; }
+  function normalizeTtsResume(v) {
     if (!v || typeof v !== 'object') return null;
     var book = parseInt(v.book, 10), chapter = parseInt(v.chapter, 10), verse = parseInt(v.verse, 10);
-    if (!(book >= 1 && book <= 66) || !(chapter >= 1) || !(verse >= 1)) return null;
+    if (!(book >= 1 && book <= 66) || !(chapter >= 1) || !(chapter <= CANON_CHAPTERS[book - 1]) || !(verse >= 1)) return null;
     return { book: book, chapter: chapter, verse: verse, ts: Number(v.ts) || 0 };
+  }
+  function loadTtsResumeState() {
+    var v = load(KEYS.ttsResume, null);
+    var st = { g: null, OT: null, NT: null };
+    if (!v || typeof v !== 'object') return st;
+    st.g = normalizeTtsResume(v);
+    if (v.byTest && typeof v.byTest === 'object') {
+      var ot = normalizeTtsResume(v.byTest.OT), nt = normalizeTtsResume(v.byTest.NT);
+      if (ot && testamentOfBook(ot.book) === 'OT') st.OT = ot;
+      if (nt && testamentOfBook(nt.book) === 'NT') st.NT = nt;
+    }
+    return st;
+  }
+  function saveTtsResumeState(st) {
+    if (!st.g && !st.OT && !st.NT) { remove(KEYS.ttsResume); return true; }
+    var obj = { byTest: { OT: st.OT || null, NT: st.NT || null } };
+    if (st.g) { obj.book = st.g.book; obj.chapter = st.g.chapter; obj.verse = st.g.verse; obj.ts = st.g.ts; }
+    return save(KEYS.ttsResume, obj);
+  }
+  function getTtsResume(book) {
+    var st = loadTtsResumeState();
+    var b = parseInt(book, 10);
+    if (b >= 1 && b <= 66) {
+      var T = testamentOfBook(b);
+      if (st[T]) return st[T];
+      if (st.g && testamentOfBook(st.g.book) === T) return st.g;
+      return null;
+    }
+    return st.g;
   }
   function setTtsResume(pos) {
     if (!pos) return false;
-    var book = parseInt(pos.book, 10), chapter = parseInt(pos.chapter, 10), verse = parseInt(pos.verse, 10);
-    if (!(book >= 1 && book <= 66) || !(chapter >= 1) || !(verse >= 1)) return false;
-    return save(KEYS.ttsResume, { book: book, chapter: chapter, verse: verse, ts: Number(pos.ts) || Date.now() });
+    var rec = normalizeTtsResume({ book: pos.book, chapter: pos.chapter, verse: pos.verse, ts: Number(pos.ts) || Date.now() });
+    if (!rec) return false;
+    var st = loadTtsResumeState();
+    st.g = rec;
+    st[testamentOfBook(rec.book)] = rec;
+    return saveTtsResumeState(st);
   }
-  function clearTtsResume() { remove(KEYS.ttsResume); }
+  function clearTtsResume(book) {
+    var b = parseInt(book, 10);
+    if (!(b >= 1 && b <= 66)) { remove(KEYS.ttsResume); return true; }
+    var st = loadTtsResumeState();
+    var T = testamentOfBook(b);
+    st[T] = null;
+    if (st.g && testamentOfBook(st.g.book) === T) st.g = null;
+    saveTtsResumeState(st);
+    return true;
+  }
 
   // ── 이어 듣기 합산용 — 장별 실제 재생한 절 누적 (v1.6.1) ──────────
   // localStorage kb.ttsPlayed.v1:
@@ -758,10 +806,11 @@
     clearRead: clearRead,
     setReadEntry: setReadEntry,
     getReadingStats: getReadingStats,
-    // 이어 듣기 위치 (localStorage kb.ttsResume.v1)
+    // 이어 듣기 위치 (localStorage kb.ttsResume.v1 · v1.7.0: byTest 로 구약/신약 별도 저장, getTtsResume(book)·clearTtsResume(book) 선택 인자)
     getTtsResume: getTtsResume,
     setTtsResume: setTtsResume,
     clearTtsResume: clearTtsResume,
+    testamentOfBook: testamentOfBook,
     // 이어 듣기 합산용 장별 재생 절 누적 (localStorage kb.ttsPlayed.v1, v1.6.1)
     TTS_PLAYED_MAX_CHAPTERS: TTS_PLAYED_MAX_CHAPTERS,
     ttsPlayedGet: ttsPlayedGet,

@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.6.9 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.7.0 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.6.9';
+  var APP_VERSION = '1.7.0';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', sage: '#eef2ec', dark: '#12151b', espresso: '#1e1a16' };
@@ -82,6 +82,9 @@
     autoScrollNext: false,         // 자동 스크롤: 장 끝 도달 시 다음 장으로
     autoScrollSpeed: 1.0,          // 자동 스크롤 속도 (0.5~3.0x)
     lastPos: { b: 1, c: 1 },
+    // v1.7.0: 구약(OT)·신약(NT) 각각의 「이어서 읽기」 위치 { OT: { b, c } | null, NT: { b, c } | null }
+    //   장을 열 때마다(수동 이동·듣기 자동 넘김 모두) 그 책의 약속 자리를 갱신한다. lastPos 는 전역 마지막 위치로 그대로 유지한다
+    lastByTestament: { OT: null, NT: null },
     planStart: null,
     planMode: '365',               // v1.6.0: '365' (365일 통독표) | 'readingjesus' (리딩지져스 45주)
     rjStart: null,                 // v1.6.0: 리딩지져스 45주 시작일 ('YYYY-MM-DD') — 처음 전환할 때 오늘 날짜로 설정
@@ -194,6 +197,7 @@
     if (typeof out.autoScrollNext !== 'boolean') out.autoScrollNext = false;
     if (!(out.autoScrollSpeed >= 0.5 && out.autoScrollSpeed <= 3)) out.autoScrollSpeed = 1.0;
     if (!out.lastPos || !(out.lastPos.b >= 1 && out.lastPos.b <= 66)) out.lastPos = { b: 1, c: 1 };
+    out.lastByTestament = normalizeLastByTestament(out.lastByTestament);   // v1.7.0: 구약·신약 별도 「이어서 읽기」 위치
     if (out.translation !== 'custom') out.translation = 'krv';
     if (out.planMode !== 'readingjesus') out.planMode = '365';
     if (!isValidDateStr(out.rjStart)) out.rjStart = null;
@@ -285,6 +289,68 @@
   function rkey(b, c) { return b + ':' + c; }
   function isRead(b, c) { return Store.getChapterReadCount(b, c) > 0; }
   function readCount(b, c) { return Store.getChapterReadCount(b, c); }
+
+  // ══════════════════════════════════════════════════════════════════
+  // v1.7.0: 구약(OT)·신약(NT) 각각의 「이어서 읽기」 위치
+  //  - kb.settings.v1 의 lastByTestament: { OT: { b, c } | null, NT: { b, c } | null }
+  //  - 기존 settings.lastPos 는 마지막으로 연 장(전역)으로 그대로 둔다
+  //  - 아직 약속별 위치가 없는(업그레이드 직후) 약속은
+  //     ① 마지막으로 연 장(lastPos)이 그 약속이면 그 장,
+  //     ② 아니면 그 약속에서 지금 회독 기준으로 다음에 읽을 장
+  //        (약속 안 장들의 최소 읽은 횟수와 같은 첫 장 — 아무것도 읽지 않았으면 창세기 1장 · 마태복음 1장)
+  // ══════════════════════════════════════════════════════════════════
+  function testamentOfBook(b) { return (parseInt(b, 10) || 1) <= 39 ? 'OT' : 'NT'; }
+  function normPos(b, c) {
+    b = parseInt(b, 10); c = parseInt(c, 10);
+    if (!(b >= 1 && b <= 66)) return null;
+    var max = Store.CANON_CHAPTERS[b - 1] || 0;
+    if (!(c >= 1 && c <= max)) return null;
+    return { b: b, c: c };
+  }
+  function normalizeLastByTestament(raw) {
+    var out = { OT: null, NT: null };
+    if (!raw || typeof raw !== 'object') return out;
+    ['OT', 'NT'].forEach(function (T) {
+      var v = raw[T];
+      if (!v || typeof v !== 'object') return;
+      var p = normPos(v.b, v.c);
+      if (p && testamentOfBook(p.b) === T) out[T] = p;
+    });
+    return out;
+  }
+  // 그 약속에서 다음에 읽을 장 — 약속 안 장들의 읽은 횟수 최솟값과 같은 첫 장
+  function nextReadingPosition(T) {
+    var lo = T === 'OT' ? 1 : 40, hi = T === 'OT' ? 39 : 66;
+    var b, c, n, min = Infinity;
+    for (b = lo; b <= hi && min !== 0; b++) {
+      n = Store.CANON_CHAPTERS[b - 1];
+      for (c = 1; c <= n; c++) {
+        var cnt = readCount(b, c);
+        if (cnt < min) min = cnt;
+        if (min === 0) break;
+      }
+    }
+    if (!isFinite(min)) min = 0;
+    for (b = lo; b <= hi; b++) {
+      n = Store.CANON_CHAPTERS[b - 1];
+      for (c = 1; c <= n; c++) {
+        if (readCount(b, c) === min) return { b: b, c: c };
+      }
+    }
+    return T === 'OT' ? { b: 1, c: 1 } : { b: 40, c: 1 };
+  }
+  function continuePosFor(T) {
+    if (T !== 'OT' && T !== 'NT') T = 'OT';
+    var saved = settings.lastByTestament && settings.lastByTestament[T];
+    if (saved) { var sp = normPos(saved.b, saved.c); if (sp) return sp; }
+    var lp = settings.lastPos ? normPos(settings.lastPos.b, settings.lastPos.c) : null;
+    if (lp && testamentOfBook(lp.b) === T) return lp;
+    return nextReadingPosition(T);
+  }
+  function rememberTestamentPosition(b, c) {
+    if (!settings.lastByTestament) settings.lastByTestament = { OT: null, NT: null };
+    settings.lastByTestament[testamentOfBook(b)] = { b: b, c: c };
+  }
   function computeProgress() {
     if (!KRV) return { ot: 0, nt: 0, all: 0, otTotal: 0, ntTotal: 0, total: 0 };
     var map = Store.getReadMap();
@@ -701,6 +767,7 @@
     if (!opts.keepSheet) closeVerseSheet(false);
     current = { b: b, c: c };
     settings.lastPos = { b: b, c: c };
+    rememberTestamentPosition(b, c);   // v1.7.0: 구약·신약 각각의 「이어서 읽기」 위치 갱신 (수동 이동·듣기 자동 넘김 모두 여기를 지난다)
     saveSettings();
     // v1.5.6: opts.noView — 검색·목차·통독표·보관함을 보는 중에 듣기 자동 넘김이 일어나도 화면(view)을 빼앗지 않는다
     if (opts.noView) {
@@ -716,6 +783,10 @@
         if ((opts.replace || opts.noView) && history.replaceState) history.replaceState({ b: b, c: c }, '', '#' + b + '-' + c);
         else { history.pushState({ b: b, c: c }, '', '#' + b + '-' + c); appHistoryDepth++; }
       } catch (e) {}
+    } else if (opts.replace) {
+      // v1.7.0: 목차 「이어서 읽기」처럼 히스토리는 쌓지 않고 다른 장을 열 때는 현재 항목의 주소만 바꾼다
+      //          (새로고침해도 방금 연 장이 열리게)
+      try { if (history.replaceState) history.replaceState({ b: b, c: c }, '', '#' + b + '-' + c); } catch (e) {}
     }
   }
 
@@ -963,7 +1034,7 @@
   // 저장된 이어 듣기 위치가 지금 보고 있는 장과 같고, 실제 있는 절이며 2절 이상이면 그 절 번호를 돌려준다
   function resumeVerseFor(b, c) {
     if (!Store.getTtsResume) return 0;
-    var r = Store.getTtsResume();
+    var r = Store.getTtsResume(b);   // v1.7.0: 구약·신약 각각 저장된 이어 듣기 위치 (getTtsResume(book))
     if (!r || r.book !== b || r.chapter !== c) return 0;
     if (!(r.verse > 1)) return 0;
     for (var i = 0; i < chapterVerses.length; i++) {
@@ -974,8 +1045,8 @@
 
   function clearTtsResumeFor(b, c) {
     if (!Store.clearTtsResume) return;
-    var r = Store.getTtsResume ? Store.getTtsResume() : null;
-    if (!r || (r.book === b && r.chapter === c)) Store.clearTtsResume();
+    var r = Store.getTtsResume ? Store.getTtsResume(b) : null;
+    if (!r || (r.book === b && r.chapter === c)) Store.clearTtsResume(b);   // v1.7.0: 그 약속(구약/신약)의 이어 듣기 위치만 지운다
   }
 
   // 상단·하단 듣기 버튼: 이어 듣기 위치가 있으면 그 절부터, 없으면 1절부터
@@ -991,7 +1062,7 @@
     if (!TTS.isPlaying() && !TTS.isPaused()) return;
     var pos = ttsPos || current;
     if (pos.b !== current.b || pos.c !== current.c) openChapter(pos.b, pos.c, { keepTts: true });
-    if (Store.clearTtsResume) Store.clearTtsResume();
+    if (Store.clearTtsResume) Store.clearTtsResume(pos.b);   // v1.7.0: 그 약속(구약/신약) 자리만 지운다
     if (startTtsForChapter(0)) toast('1절부터 다시 듣습니다');
   }
 
@@ -1345,6 +1416,9 @@
         // v1.5.6: 검색·목차·통독표·보관함을 보고 있으면 화면을 빼앗지 않고 듣기(내부 장·진행 막대·미니 플레이어)만 다음 장으로 넘긴다
         var stayView = activeView !== 'reader';
         var keepSheet = !$('verse-sheet').hidden;   // 메모 편집 중이면 시트와 입력 내용을 그대로 둔다
+        // v1.7.0: 이 장을 100% 다 들었으면 그 약속(구약/신약)의 이어 듣기 위치를 지운다 — 다음에 그 약속에서는 1절부터.
+        //          다음 장이 다른 약속(말라기→마태복음)이어도 완독한 장의 마지막 절이 그 약속 자리에 남지 않게 한다
+        if (counted) clearTtsResumeFor(from.b, from.c);
         // v1.6.3: 자동 장 넘김은 히스토리를 쌓지 않고 현재 항목 주소만 바꾼다(replace:true) · 이번 듣기의 일시 우회를 유지한 채 다음 장을 시작(B8)
         openChapter(next.b, next.c, { keepTts: true, noView: stayView, keepSheet: keepSheet, replace: true });
         refreshAfterReadChange();   // 화면 헤더·진도 표시 즉시 갱신
@@ -1699,9 +1773,14 @@
 
     var cont = $('btn-continue');
     cont.textContent = '';
+    // v1.7.0: 지금 보고 있는 목차 탭(구약/신약)의 「이어서 읽기」 위치 — 탭·좌우 스와이프로 전환하면 카드도 함께 바뀐다
+    var cp = continuePosFor(libTestament);
+    cont.dataset.b = String(cp.b);
+    cont.dataset.c = String(cp.c);
+    cont.dataset.t = libTestament;
     var cwrap = el('span');
-    cwrap.appendChild(el('span', '', '이어서 읽기 · ' + bookName(current.b) + ' ' + current.c + '장'));
-    var curCnt = readCount(current.b, current.c);
+    cwrap.appendChild(el('span', '', '이어서 읽기 · ' + bookName(cp.b) + ' ' + cp.c + '장'));
+    var curCnt = readCount(cp.b, cp.c);
     cwrap.appendChild(el('span', 'cb-sub', activeTranslationName() + ' · ' + (curCnt > 0 ? '읽음 ' + curCnt + '회' : '아직 읽지 않음')));
     cont.appendChild(cwrap);
     cont.appendChild(svgIcon('chev-right'));
@@ -3047,7 +3126,12 @@
         ttsEdgeVoice: settings.ttsEdgeVoice,
         // ttsApiKey는 백업 파일에 포함하지 않는다 (키는 이 기기의 localStorage에만)
         autoScrollNext: settings.autoScrollNext,
-        autoScrollSpeed: settings.autoScrollSpeed
+        autoScrollSpeed: settings.autoScrollSpeed,
+        // v1.7.0: 구약·신약 각각의 「이어서 읽기」 위치 { OT: { b, c } | null, NT: { b, c } | null }
+        lastByTestament: {
+          OT: settings.lastByTestament && settings.lastByTestament.OT ? { b: settings.lastByTestament.OT.b, c: settings.lastByTestament.OT.c } : null,
+          NT: settings.lastByTestament && settings.lastByTestament.NT ? { b: settings.lastByTestament.NT.b, c: settings.lastByTestament.NT.c } : null
+        }
       },
       plan: { start: settings.planStart, mode: settings.planMode, rjStart: settings.rjStart, resetAt: settings.planResetAt, rjResetAt: settings.rjResetAt },   // v1.6.0: 통독표 모드·리딩지져스 시작일 · v1.6.7: 다시 시작 기준 시각 (기존 start 는 그대로)
       read: Store.cloneReadMap(),   // v1.4.0: { count, years, last } · v1.5.9: days(날짜별 읽은 횟수) 포함 — 읽은 횟수·연도별·날짜별 기록 포함
@@ -3178,6 +3262,15 @@
         if (isValidEdgeVoice(s.ttsEdgeVoice)) settings.ttsEdgeVoice = s.ttsEdgeVoice;
         if (typeof s.autoScrollNext === 'boolean') settings.autoScrollNext = s.autoScrollNext;
         if (s.autoScrollSpeed >= 0.5 && s.autoScrollSpeed <= 3) settings.autoScrollSpeed = Number(s.autoScrollSpeed);
+        // v1.7.0: 구약·신약 별도 「이어서 읽기」 위치 — 백업에 있으면 검증해 반영하고, 없는 예전 백업은 지금 값을 그대로 둔다
+        if (s.lastByTestament && typeof s.lastByTestament === 'object') {
+          ['OT', 'NT'].forEach(function (T) {
+            var rawPos = s.lastByTestament[T];
+            if (!rawPos || typeof rawPos !== 'object') return;
+            var npBackup = normPos(rawPos.b, rawPos.c);
+            if (npBackup && testamentOfBook(npBackup.b) === T) settings.lastByTestament[T] = npBackup;
+          });
+        }
       }
       var planResetFromBackup = { plan: false, rj: false };
       if (data.plan && typeof data.plan === 'object') {
@@ -3401,7 +3494,11 @@
     $('tts-rate-down').addEventListener('click', function () { stepRate(-1); });
 
     // 목차
-    $('btn-continue').addEventListener('click', function () { openChapter(current.b, current.c, { push: false }); });
+    $('btn-continue').addEventListener('click', function () {
+      // v1.7.0: 지금 목차 탭(구약/신약)의 「이어서 읽기」 위치를 연다 — 카드에 보이는 장 그대로
+      var cp = continuePosFor(libTestament);
+      openChapter(cp.b, cp.c, { push: false, replace: true });
+    });
     $('lib-tabs').addEventListener('click', function (e) {
       var btn = e.target.closest ? e.target.closest('button') : null;
       if (!btn) return;
