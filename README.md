@@ -1,4 +1,6 @@
-# 📖 신구약 성경읽기 v1.6.7
+# 📖 신구약 성경읽기 v1.6.8
+
+**v1.6.8 변경:** 읽기 화면 테마에 **세이지(차분한 녹색 낮 테마)**와 **에스프레소(따뜻한 갈색 밤 테마)** 두 가지를 추가해 테마가 5종(라이트·세피아·세이지·다크·에스프레소)이 되었습니다. 설정 시트의 테마 버튼 5개는 390px 화면에서도 한 줄에 고르게 배치되며, 테마 선택은 저장·복원·백업과 `theme-color` 메타까지 그대로 이어집니다. 기존 라이트·세피아·다크 색상과 다른 기능은 바뀌지 않았습니다. 자세한 내용은 맨 아래 「26. v1.6.8」를 보세요.
 
 **v1.6.7 변경:** 외부 검수 13건을 코드와 대조해 확인하고, 실제로 있던 문제를 고쳤습니다. ① TXT 본문 불러오기에서 책 이름 토큰이 장 번호의 앞자리를 삼켜 `창 12:3` 이 **창세기 2:3** 으로 들어가던 문제(31,101절 중 4,963절만 맞게 들어가던 원인)와 `절기를…` 의 첫 글자 `절` 이 잘리던 문제를 고쳤습니다(31,101절 전수 왕복 일치 확인). ② 자동 스크롤 중 화면 꺼짐 방지(WakeLock)를 추가하고, Android 뒤로 가기가 열려 있는 시트·설정을 먼저 닫도록 했으며, 묵상 메모 입력 중 초안을 자동 저장해 앱이 닫혀도 잃지 않게 했습니다. ③ 통독표 **「오늘부터 다시 시작」** 뒤에도 예전 체크가 남아 **「읽음 해제」가 이전 읽음 횟수를 줄이던 문제**를 고쳤습니다 — 다시 시작한 시각 이후에 읽은 장만 그 계획의 완료로 보고, 체크 해제는 계획 표시만 지워요. ④ Google API 키가 무효(400 `API_KEY_INVALID`)일 때 "연결이 잠시 불안정" 대신 **API 키를 확인해 주세요**로 안내하고, 미리 듣기 실패가 사용자가 직접 일시정지한 본문을 갑자기 재생하던 문제·기기 음성 5회 연속 오류 시 조용히 멈추던 문제·다른 탭을 보며 자동 넘김 후 새로고침하면 옛 장이 열리던 문제·Google 캐시 키 아래 무료 AI 음성이 캐시될 수 있던 경쟁을 고쳤으며, `ko-KR-Wavenet-B` 성별 표기를 **여성**으로 바로잡았습니다. 자세한 내용은 맨 아래 「25. v1.6.7」를 보세요.
 
@@ -41,7 +43,7 @@
 | 기능 | 설명 |
 |---|---|
 | **목차 & 빠른 이동** | 구약(39권)/신약(27권) 탭, 책을 누르면 장 그리드가 펼쳐짐. 이전 장/다음 장 버튼, 좌우 스와이프, ←/→ 키, 하단 내비게이션 |
-| **읽기 화면** | 글자 크기 9단계(15~30px), 줄간격 5단계, 라이트/세피아/다크 테마, 절 번호 표시, 절 단위 터치 선택 |
+| **읽기 화면** | 글자 크기 9단계(15~30px), 줄간격 5단계, 라이트/세피아/세이지/다크/에스프레소 5종 테마(v1.6.8), 절 번호 표시, 절 단위 터치 선택 |
 | **본문 글꼴 6종 (v1.5.0)** | 무료 오픈 라이선스(SIL OFL 1.1) 글꼴 중에서 고릅니다: **고운바탕**(기본·따뜻한 바탕체), **Noto Serif KR**(정갈한 명조), **마루부리**(네이버·화면용 명조), **Pretendard**(깔끔한 고딕), **고운돋움**(부드러운 돋움), **시스템 기본**(기기 기본 글꼴). 설정 시트(Aa)의 「본문 글꼴」과 읽기 화면 아래의 「가 글꼴」 칩 양쪽에서 고를 수 있고, 고른 글꼴만 지연 로드(`font-display: swap` · 시스템 폰트 폴백)합니다. 선택은 `kb.settings.v1`의 `fontFamily`에 저장되고 백업/복원에도 포함됩니다 |
 | **내 성경 불러오기** | JSON·TXT 성경 파일을 파싱해 **IndexedDB(이 기기)에만** 저장(파일 자체는 외부 전송 없음). 상단 번역본 칩에서 `개역한글 ↔ 내 번역본` 전환. 단, **AI 음성(무료 AI 음성 · Google Cloud AI 음성)으로 들을 때는 낭독할 절의 본문 텍스트만 해당 음성 서버로 합성 요청**됩니다(기기 내장 음성은 전송 없음) |
 | **통독 체크 & 365일 통독표** | 장마다 읽음 완료 체크, 구약/신약/전체 진행률, 1~365일차 분량(하루 3~4장) 바로 열기·완료 체크, 오늘 일차 표시 |
@@ -100,9 +102,9 @@
 
 ```
 index.html          앱 셸 (읽기·목차·통독·검색·보관함·설정 시트)
-style.css           테마(라이트/세피아/다크)와 반응형 스타일
+style.css           테마(라이트/세피아/세이지/다크/에스프레소)와 반응형 스타일
 manifest.json       PWA 매니페스트 (이름 신구약 성경읽기 / 단축명 성경읽기 / standalone)
-sw.js               서비스 워커 — 앱 셸·본문 오프라인 캐시 (korea-bible-v1.6.7)
+sw.js               서비스 워커 — 앱 셸·본문 오프라인 캐시 (korea-bible-v1.6.8)
 vercel.json         Vercel 배포용 캐시 헤더
 data/krv.json       성경전서 개역한글판 66권 1,189장 31,101절 (경량 구조)
 js/books.js         66권 메타데이터 + 책 별칭(약어·영문) 테이블
@@ -111,7 +113,7 @@ js/parser.js        내 성경 파일 파서 (JSON/JSONL/TXT)
 js/plan.js          365일 통독표 생성 (1,189장 고른 분배) + 몇 독(회독·연간) 표시 문구 헬퍼(yearRoundText·totalRoundText·yearReadsText·weekReadsText)
 js/rj-plan.js       v1.6.0 리딩지져스 45주 성경통독표 데이터 (45주 × 6일 = 270일차 · 66권 1,189장을 한 번씩 · 주차별 volume·lesson·title) + 날짜 계산(dayNumberFor · firstReadingDate · dateForDay · isRestDay — 일요일 제외 주 6일)
 js/tts.js           Web Speech API TTS + 무료 AI 음성(Edge TTS Worker) + Google Cloud TTS(합성·캐시·prefetch·Audio 재생 · v1.6.3 타임아웃·재시도·단일 <audio> 재사용·MediaSession·3절 선버퍼링·워치독·미리 듣기 오류 격리·ttsDel 캐시 삭제 · v1.5.3 월간 안전 상한 카운터·자동 전환 · v1.5.4 백그라운드·외부 일시정지 상태 동기화 · v1.5.6 합성 1.0 배속+재생 playbackRate 배속, 번역본별 캐시 키, 일시적 오류 세션 우회·retryGoogle, 재생 절 수(onEnd stats) · v1.5.7 캐시 키에 절 본문 텍스트 해시(textHash), defaultPlaybackRate 배속 유지, API 키 변경 시 오류 우회 자동 해제 · v1.5.8 받는 중 선요청(prefetch) 보관으로 일시정지 후 재개 중복 요청 방지, resume 시 미리 듣기 중지·이전 요청 콜백 무시 · v1.6.0 버전 표기 1.6.0 · v1.6.1 자동 읽음 100% 기준(READ_MIN_RATIO 1.0 · playedCount >= total), 장별 재생 절 누적 합산(kb.ttsPlayed.v1 · BStore.ttsPlayedGet/Add/Clear · 번역본 ver 안전장치), 버전 표기 1.6.1) + WakeLock · v1.6.4 onProgress(ratio 0~1, {index,item,currentTime,duration,engine}) 진행률 콜백 — AI 음성 timeupdate + 120ms 타이머(일시정지·정지·종료·오류·절 전환 시 중단, duration 유한·양수일 때만), 기기 음성 onboundary(charIndex) 또는 200ms 추정 타이머
-js/app.js           UI 컨트롤러 전체 (v1.6.3: 미리 듣기 실패는 토스트만(ttsPos 유지)·자동 장 넘김 replaceState·MediaSession 이름·keepSessionFallback / v1.5.0: 본문 글꼴 6종 지연 로드·글꼴 선택 시트 / v1.5.1: 자동 스크롤 장 끝 10초 대기 / v1.5.2: 새 장 시작 10초 대기 / v1.5.3: Google 음성 월간 사용 글자 수·안전 상한 표시·자동 전환 안내·사용량 초기화 / v1.5.4: 버전 표기 1.5.4 / v1.5.5: 상단 진행 막대를 현재 책의 장 진행률로 / v1.5.6: 리뷰 버그 14건 수정 — 메모 초안 보존·번역본 전환 시 읽기 화면 동기화·읽음 배지 동기화·북마크 토스트·뒤로가기 history·자동 넘김 시 화면 유지·통독표 체크 해제 1회 차감·백업 복원 읽음 횟수 보존·절 화면 낭독기 라벨·개인정보 문구 / v1.5.7: 버전 표기 1.5.7 / v1.5.8: 사용 중인 번역본 삭제 시 듣기 정지·선요청 비움, 백업 복원 시 엔진이 바뀌면 듣기 정지·다른 화면에서 복원해도 읽기 화면 갱신 · v1.5.9: 진도 카드에 이번 주 읽은 장수(rs-week-total · Plan.weekReadsText) 표시, 백업 복원 시 날짜별 기록(days) 병합, 버전 표기 1.5.9 · v1.6.0: 리딩지져스 45주 통독표(planMode·rjStart 설정, 전환 세그먼트, 인트로 카드, 주차 헤더·일차 행·오늘 카드, 일요일 휴식·보충일 안내와 오늘 일차로 스크롤, 백업에 plan.mode·plan.rjStart 포함·기존 백업 호환), 버전 표기 1.6.0 · v1.6.1: 자동 읽음 100% 기준, 이어 듣기 합산 통계(onEnd stats.played 합산 절 수), 읽음 +1 완료 시 그 장 누적 삭제(Store.ttsPlayedClear), 버전 표기 1.6.1 · v1.6.2: 왼쪽 아래 자동 읽기 플로팅 버튼(#tts-fab — #btn-listen-top 스피커 제거, 같은 시작/이어 듣기 핸들러), 버전 표기 1.6.2) · v1.6.4 긴 절 음성 진행률 연동 스크롤(ttsScrollOnVerse·ttsScrollOnProgress·ttsScrollBounds·ttsScrollSet·bindTtsScrollYield — 긴 절만 topBound 정렬 후 8%~88% 구간에서 진행률 따라 이동, 짧은 절은 가운데 정렬 유지, 사용자 스크롤 시 그 절 양보, ttsAutoScroll OFF·일시정지·비읽기 화면·오버레이 열림 시 정지), 버전 표기 1.6.4 · v1.6.5 목차 구약↔신약 좌우 스와이프(switchLibTestament·playLibSlide — #view-library 터치 추적, |dx|≥56px & |dx|>|dy|×1.5, 화면 가장자리 24px·멀티터치·touchcancel·오버레이·비목차 화면 가드, 슬라이드 클래스 slide-from-right/left, 탭 버튼과 aria-selected 동기화), 버전 표기 1.6.5 · v1.6.6 듣기 중 짧은 절 보이는 읽기 영역 정가운데 정렬(ttsScrollOnVerse — visibleCenter = (b.top + b.bottom) / 2 기준으로 target 계산 · scrollIntoView center 제거, 긴 절 진행률 스크롤은 v1.6.4 그대로), 버전 표기 1.6.6
+js/app.js           UI 컨트롤러 전체 (v1.6.3: 미리 듣기 실패는 토스트만(ttsPos 유지)·자동 장 넘김 replaceState·MediaSession 이름·keepSessionFallback / v1.5.0: 본문 글꼴 6종 지연 로드·글꼴 선택 시트 / v1.5.1: 자동 스크롤 장 끝 10초 대기 / v1.5.2: 새 장 시작 10초 대기 / v1.5.3: Google 음성 월간 사용 글자 수·안전 상한 표시·자동 전환 안내·사용량 초기화 / v1.5.4: 버전 표기 1.5.4 / v1.5.5: 상단 진행 막대를 현재 책의 장 진행률로 / v1.5.6: 리뷰 버그 14건 수정 — 메모 초안 보존·번역본 전환 시 읽기 화면 동기화·읽음 배지 동기화·북마크 토스트·뒤로가기 history·자동 넘김 시 화면 유지·통독표 체크 해제 1회 차감·백업 복원 읽음 횟수 보존·절 화면 낭독기 라벨·개인정보 문구 / v1.5.7: 버전 표기 1.5.7 / v1.5.8: 사용 중인 번역본 삭제 시 듣기 정지·선요청 비움, 백업 복원 시 엔진이 바뀌면 듣기 정지·다른 화면에서 복원해도 읽기 화면 갱신 · v1.5.9: 진도 카드에 이번 주 읽은 장수(rs-week-total · Plan.weekReadsText) 표시, 백업 복원 시 날짜별 기록(days) 병합, 버전 표기 1.5.9 · v1.6.0: 리딩지져스 45주 통독표(planMode·rjStart 설정, 전환 세그먼트, 인트로 카드, 주차 헤더·일차 행·오늘 카드, 일요일 휴식·보충일 안내와 오늘 일차로 스크롤, 백업에 plan.mode·plan.rjStart 포함·기존 백업 호환), 버전 표기 1.6.0 · v1.6.1: 자동 읽음 100% 기준, 이어 듣기 합산 통계(onEnd stats.played 합산 절 수), 읽음 +1 완료 시 그 장 누적 삭제(Store.ttsPlayedClear), 버전 표기 1.6.1 · v1.6.2: 왼쪽 아래 자동 읽기 플로팅 버튼(#tts-fab — #btn-listen-top 스피커 제거, 같은 시작/이어 듣기 핸들러), 버전 표기 1.6.2) · v1.6.4 긴 절 음성 진행률 연동 스크롤(ttsScrollOnVerse·ttsScrollOnProgress·ttsScrollBounds·ttsScrollSet·bindTtsScrollYield — 긴 절만 topBound 정렬 후 8%~88% 구간에서 진행률 따라 이동, 짧은 절은 가운데 정렬 유지, 사용자 스크롤 시 그 절 양보, ttsAutoScroll OFF·일시정지·비읽기 화면·오버레이 열림 시 정지), 버전 표기 1.6.4 · v1.6.5 목차 구약↔신약 좌우 스와이프(switchLibTestament·playLibSlide — #view-library 터치 추적, |dx|≥56px & |dx|>|dy|×1.5, 화면 가장자리 24px·멀티터치·touchcancel·오버레이·비목차 화면 가드, 슬라이드 클래스 slide-from-right/left, 탭 버튼과 aria-selected 동기화), 버전 표기 1.6.5 · v1.6.6 듣기 중 짧은 절 보이는 읽기 영역 정가운데 정렬(ttsScrollOnVerse — visibleCenter = (b.top + b.bottom) / 2 기준으로 target 계산 · scrollIntoView center 제거, 긴 절 진행률 스크롤은 v1.6.4 그대로), 버전 표기 1.6.6 · v1.6.8 테마 세이지·에스프레소 추가(THEME_COLORS 5종 — 저장·복원·백업·theme-color 메타 자동 지원, #st-theme 5버튼 한 줄 배치), 버전 표기 1.6.8
 icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon / favicon
 ```
 
@@ -152,7 +154,7 @@ icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon /
   `assetlinks.json`은 배포 도메인과 서명 키 SHA-256이 정해지면 기존 Deliv APK 빌드 절차와
   같은 방식으로 추가하면 됩니다.
 - 버전을 올릴 때는 `sw.js`의 `VERSION`과 `CACHE_NAME`을 함께 올려야 새 파일이 캐시됩니다.
-  (현재 `v1.6.7` — `manifest.json`의 `version`, 설정 화면 정보의 `v1.6.7`, `js/app.js`의 `APP_VERSION`도 함께 표기)
+  (현재 `v1.6.8` — `manifest.json`의 `version`, 설정 화면 정보의 `v1.6.8`, `js/app.js`의 `APP_VERSION`도 함께 표기)
 
 ---
 
@@ -460,3 +462,17 @@ icons/              icon-192 / icon-512 / icon-maskable-512 / apple-touch-icon /
 13. **🟡 `ko-KR-Wavenet-B` 성별 표기 (`js/tts.js`)** — `ko-KR-Wavenet-B · 남성 · 차분한 톤` → `ko-KR-Wavenet-B · 여성 · 차분한 톤` 으로 고쳤습니다(Google Cloud 공식 목소리 목록 FEMALE). 나머지 6종(Neural2-A/B 여성, Neural2-C 남성, Wavenet-A 여성, Wavenet-C/D 남성)은 공식 표와 일치합니다.
 
 - **버전** — `v1.6.7` / 서비스 워커 캐시 `korea-bible-v1.6.7`(`sw.js` VERSION), `manifest.json` version 1.6.7, `APP_VERSION` 1.6.7, `index.html` meta·배지 `v1.6.7`.
+
+---
+
+## 26. v1.6.8 테마 2종(세이지·에스프레소) 추가 (v1.6.7 위에 추가)
+
+2026-12-30 사용자가 보여 준 두 가지 테마 샘플을 보고 "두 가지 모두 추가"를 골라, 기존 라이트·세피아·다크에 **세이지(차분한 녹색 바탕의 낮 테마)**와 **에스프레소(따뜻한 갈색 바탕의 밤 테마)**를 더해 테마를 5종으로 늘렸습니다.
+
+1. **테마 색 (`style.css`)** — 샘플과 같은 팔레트로 `html[data-theme="sage"]`(배경 `#eef2ec` · 글자 `#222c24` · 강조 `#2e6347`)와 `html[data-theme="espresso"]`(배경 `#1e1a16` · 글자 `#e8dfd1` · 강조 `#d4a66a`) 블록을 추가했습니다. 기존 라이트·세피아·다크 값은 그대로입니다.
+2. **테마 선택기 5종 (`index.html` · `style.css`)** — 설정 시트 `#st-theme` 버튼을 `라이트 · 세피아 · 세이지 · 다크 · 에스프레소`(낮 3종 → 밤 2종) 순서로 배치하고, 390px 화면에서 한 줄에 고르게 들어가도록 `#st-theme` 전용 스타일(균등 너비·좁은 좌우 여백)을 넣었습니다. 다른 `.seg` 컨트롤은 바뀌지 않았습니다.
+3. **저장·복원·백업 (`js/app.js`)** — `THEME_COLORS` 에 `sage: '#eef2ec'`, `espresso: '#1e1a16'` 를 추가해 `loadSettings()`·`applyAppearance()`·`setTheme()`·`importBackupFile()` 이 그대로 새 테마를 지원합니다. 테마를 바꾸면 `meta[name="theme-color"]` 도 새 배경색으로 바뀝니다.
+4. **바뀌지 않은 것** — `js/tts.js`·`js/store.js`·`js/parser.js` 등 기능 파일 무수정.
+5. **검증** — `node --check` 전 JS 8개 + `sw.js` 통과(manifest JSON 정상). v1.6.8 집중 헤드리스 Chrome 테스트 32/32(390×844 — `#st-theme` 5버튼 순서·라벨, 5개 테마 각각 클릭 → `data-theme`·`meta[name="theme-color"]`·계산 배경/글자색·`localStorage` 저장, 새로고침 후 유지 5/5, 기존 라이트·세피아·다크 팔레트 20개 변수 무변경 + 신규 2종 샘플 값 일치, 백업 내보내기·복원 `sage`·`espresso` 왕복, 390px에서 5버튼 한 줄·겹침 없음·가로 넘침 없음(`scrollWidth 354 = clientWidth 354`, 균등 67.2px·글자 잘림 없음), 다른 `.seg.small` 영향 없음, 스크린샷 3장, 페이지 예외·콘솔 오류 0). 회귀: v1.6.7 파서 27/27 · TTS 18/18 · 브라우저 41/41, v1.6.6 center 19/19, v1.6.5 libswipe 32/32, v1.6.4 longverse 24/24 · onProgress 26/26, v1.6.3 TTS 50/50 · 리뷰 12/12 · 하드닝 17/17, 기존 139/139(ttsfab 24 · autoread100 32 · v158fixes 14 · weekly 28 · readingjesus 41) 전부 통과.
+6. **버전** — `v1.6.8` / 서비스 워커 캐시 `korea-bible-v1.6.8`(`sw.js` VERSION), `manifest.json` version 1.6.8, `APP_VERSION` 1.6.8, `index.html` meta·배지 `v1.6.8`.
+

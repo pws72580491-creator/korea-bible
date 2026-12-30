@@ -1,6 +1,6 @@
 /* ══════════════════════════════════════════════════════════════════
-   신구약 성경읽기 v1.6.2 — style.css
-   라이트 / 세피아 / 다크 테마 · 모바일 세로 화면 우선
+   신구약 성경읽기 v1.6.8 — style.css
+   라이트 / 세피아 / 세이지 / 다크 / 에스프레소 테마 · 모바일 세로 화면 우선
    ══════════════════════════════════════════════════════════════════ */
 
 :root {
@@ -80,6 +80,56 @@ html[data-theme="dark"] {
   --hl-green: #204a32;
   --hl-blue: #223d66;
   --hl-pink: #5a2740;
+  --shadow-sheet: 0 -8px 30px rgba(0, 0, 0, .55);
+}
+
+/* v1.6.8: 세이지 — 차분한 녹색 바탕의 낮 테마 */
+html[data-theme="sage"] {
+  color-scheme: light;
+  --bg: #eef2ec;
+  --bg-elev: #f6f8f4;
+  --surface: #e1e8dd;
+  --surface-2: #d3ddd0;
+  --text: #222c24;
+  --text-2: #526155;
+  --muted: #78887b;
+  --border: #d2dbd0;
+  --border-strong: #b4c2b0;
+  --accent: #2e6347;
+  --accent-2: #3d7d5b;
+  --accent-soft: #d7e6dc;
+  --accent-ink: #ffffff;
+  --gold: #9e7b30;
+  --danger: #b53a2f;
+  --hl-yellow: #ebe0a8;
+  --hl-green: #c5e0c9;
+  --hl-blue: #c3d9df;
+  --hl-pink: #ebd0cc;
+  --shadow-sheet: 0 -8px 30px rgba(25, 40, 28, .22);
+}
+
+/* v1.6.8: 에스프레소 — 따뜻한 갈색 바탕의 밤 테마 */
+html[data-theme="espresso"] {
+  color-scheme: dark;
+  --bg: #1e1a16;
+  --bg-elev: #27221d;
+  --surface: #312b24;
+  --surface-2: #3c342b;
+  --text: #e8dfd1;
+  --text-2: #b5a795;
+  --muted: #8a7c6b;
+  --border: #3a322a;
+  --border-strong: #50453a;
+  --accent: #d4a66a;
+  --accent-2: #e2bc86;
+  --accent-soft: #3a2f22;
+  --accent-ink: #1e1a16;
+  --gold: #c9974c;
+  --danger: #e28372;
+  --hl-yellow: #4d4020;
+  --hl-green: #2c402c;
+  --hl-blue: #293a47;
+  --hl-pink: #4a2e31;
   --shadow-sheet: 0 -8px 30px rgba(0, 0, 0, .55);
 }
 
@@ -300,6 +350,12 @@ body.tts-active .view { padding-bottom: calc(var(--nav-h) + 84px + env(safe-area
 .seg small { font-weight: 600; opacity: .7; font-size: 11px; }
 .seg.small { display: inline-flex; margin-bottom: 0; padding: 3px; }
 .seg.small button { height: 32px; padding: 0 12px; flex: 0 0 auto; font-size: 13px; }
+/* v1.6.8: 설정의 테마 선택기 5종(라이트·세피아·세이지·다크·에스프레소) — 390px 화면에서도 한 줄에 고르게 */
+#st-theme.seg.small { display: flex; width: 100%; }
+#st-theme.seg.small button { flex: 1 1 0; min-width: 0; padding: 0 4px; }
+@media (max-width: 420px) {
+  #st-theme.seg.small button { padding: 0 2px; font-size: 12.5px; }
+}
 
 .primary-btn {
   height: 48px; padding: 0 18px; border-radius: 14px; border: none; background: var(--accent);
