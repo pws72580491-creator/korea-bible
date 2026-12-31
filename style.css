@@ -1,5 +1,5 @@
 /* ══════════════════════════════════════════════════════════════════
-   신구약 성경읽기 v1.7.1 — style.css
+   신구약 성경읽기 v1.7.4 — style.css
    라이트 / 세피아 / 세이지 / 다크 / 에스프레소 테마 · 모바일 세로 화면 우선
    ══════════════════════════════════════════════════════════════════ */
 
@@ -208,7 +208,7 @@ body.tts-active .view { padding-bottom: calc(var(--nav-h) + 84px + env(safe-area
 /* ── 읽기 화면 ────────────────────────────────────────────────────── */
 .reader { max-width: 760px; margin: 0 auto; padding: 6px 16px 4px; }
 .chapter-head { text-align: center; padding: 20px 0 14px; }
-.chapter-book { font-size: 13px; font-weight: 800; letter-spacing: .14em; color: var(--accent); margin-bottom: 3px; }
+.chapter-book { font-size: 20px; font-weight: 800; letter-spacing: .06em; color: var(--accent); margin-bottom: 4px; }
 .chapter-title { font-family: var(--font-read); font-size: 30px; font-weight: 700; margin: 0; letter-spacing: -.01em; }
 .chapter-meta { font-size: 12px; color: var(--muted); margin-top: 7px; }
 .chapter-rule { width: 44px; height: 3px; border-radius: 99px; background: var(--gold); margin: 12px auto 0; opacity: .8; }
