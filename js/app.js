@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.7.4 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.7.5 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.7.4';
+  var APP_VERSION = '1.7.5';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', sage: '#eef2ec', dark: '#12151b', espresso: '#1e1a16' };
@@ -1645,10 +1645,24 @@
   // v1.6.7: 자동 스크롤 중에도 화면이 꺼지지 않게 WakeLock 을 요청한다.
   //   TTS(js/tts.js)의 WakeLock 과 별개의 sentinel 을 쓰므로 자동 스크롤을 멈춰도 듣기 중인 화면 꺼짐 방지는 건드리지 않는다
   //   (OS 가 백그라운드에서 해제하면 release 이벤트로 비우고, 화면에 돌아오면 visibilitychange 에서 다시 요청한다).
+  // v1.7.5: 안드로이드 완전 설치형(성경읽기 Pro)의 WebView 는 navigator.wakeLock 을 지원하지 않거나 거부하므로,
+  //   KBNative.setKeepScreenOn(true/false) 로 네이티브 FLAG_KEEP_SCREEN_ON 을 함께 켜고 끈다(일반 브라우저에서는 아무 일도 하지 않음).
+  var asKeepScreenOn = false;
+  function asNativeKeepScreen(on) {
+    on = !!on;
+    if (asKeepScreenOn === on) return;
+    try {
+      if (window.KBNative && typeof window.KBNative.setKeepScreenOn === 'function') {
+        window.KBNative.setKeepScreenOn(on);
+        asKeepScreenOn = on;
+      }
+    } catch (e) {}
+  }
   var asWakeLock = null;
   function asWakeRequest() {
     try {
       if (!autoScroll.active || autoScroll.paused) return;
+      asNativeKeepScreen(true);   // v1.7.5: 네이티브 화면 켜짐 유지(자동 스크롤 진행 중일 때만)
       if (asWakeLock) return;
       if (!(navigator.wakeLock && typeof navigator.wakeLock.request === 'function')) return;
       navigator.wakeLock.request('screen').then(function (lock) {
@@ -1659,6 +1673,7 @@
     } catch (e) {}
   }
   function asWakeRelease() {
+    asNativeKeepScreen(false);   // v1.7.5: 네이티브 화면 켜짐 유지 해제
     var lock = asWakeLock;
     asWakeLock = null;
     try { if (lock && typeof lock.release === 'function') lock.release(); } catch (e) {}
@@ -2749,9 +2764,15 @@
       del.setAttribute('aria-label', '삭제');
       del.appendChild(svgIcon('trash'));
       del.addEventListener('click', function () {
+        // v1.7.5: 실수로 메모·형광펜·북마크가 한 번에 지워지지 않도록 확인을 받는다 (취소하면 그대로 보존)
+        var ref = shortRef(en.b, en.c, en.v);
+        var ask = en.m.note
+          ? '「' + ref + '」의 표시와 메모를 삭제할까요?'
+          : '「' + ref + '」 표시를 삭제할까요?';
+        if (!window.confirm(ask)) return;
         removeWholeMark(en.b, en.c, en.v);
         renderMarks();
-        toast(shortRef(en.b, en.c, en.v) + ' 표시를 삭제했습니다');
+        toast(ref + ' 표시를 삭제했습니다');
       });
       item.appendChild(del);
       frag.appendChild(item);
