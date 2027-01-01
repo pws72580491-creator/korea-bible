@@ -1,5 +1,5 @@
 /* ══════════════════════════════════════════════════════════════════
-   신구약 성경읽기 v1.8.0 — style.css
+   신구약 성경읽기 v1.8.1 — style.css
    라이트 / 세피아 / 세이지 / 다크 / 에스프레소 테마 · 모바일 세로 화면 우선
    ══════════════════════════════════════════════════════════════════ */
 
@@ -175,7 +175,9 @@ button { -webkit-appearance: none; appearance: none; }
   border: none; background: transparent; color: var(--accent); font-size: 12px; font-weight: 700;
   padding: 2px 9px; border-radius: 99px; display: inline-flex; align-items: center; gap: 3px; cursor: pointer; max-width: 100%;
 }
-#trans-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }   /* v1.8.0: 「… · 대조」도 한 줄 안에 */
+#trans-chip-label { display: inline-flex; align-items: baseline; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; }   /* v1.8.1: 「주역본 | 비교역본 (대조)」 — 이름만 말줄임, 「(대조)」는 유지 */
+#trans-chip-label .tcl-main { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#trans-chip-label .tcl-mode { flex: 0 0 auto; margin-left: .3em; white-space: nowrap; }
 .trans-chip:active { background: var(--accent-soft); }
 .trans-chip .caret { font-size: 10px; opacity: .8; }
 .icon-btn {
@@ -241,18 +243,11 @@ body.tts-active .view { padding-bottom: calc(var(--nav-h) + 84px + env(safe-area
   background: var(--surface); border-radius: 0 8px 8px 0; font-family: var(--font-sans);
   font-size: 0.74em; line-height: 1.55; color: var(--text-2); white-space: pre-wrap;
 }
-/* v1.8.0: 성경 대조 — 절 아래에 비교 역본을 작고 차분하게 (모든 5개 테마 공통 변수 사용) */
+/* v1.8.1: 성경 대조 — 왼쪽 세로선·역본 라벨 없이, 살짝 들여쓴 차분한 회색 본문만 (모든 5개 테마 공통 변수 --text-2 사용) */
 .verse .vcompare {
-  display: block; margin: 4px 0 1px; padding: 1px 0 1px 9px;
-  border-left: 2px solid var(--border-strong);
-  font-family: var(--font-read); font-size: 0.86em; line-height: 1.65; color: var(--text-2);
+  display: block; margin: 5px 0 1px; padding: 0 0 0 0.9em;
+  font-family: var(--font-read); font-size: 0.90em; line-height: 1.7; color: var(--text-2);
   word-break: keep-all; overflow-wrap: anywhere;
-}
-.verse .vcompare .vcompare-label {
-  display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 99px;
-  background: var(--surface); color: var(--accent);
-  font-family: var(--font-sans); font-size: 0.68em; font-weight: 800; line-height: 1.55;
-  letter-spacing: -.01em; vertical-align: 0.06em;
 }
 .verse .vcompare .vcompare-text { white-space: pre-wrap; }
 .verse.hl-yellow { background: var(--hl-yellow); }
