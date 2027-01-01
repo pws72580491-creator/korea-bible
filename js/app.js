@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.7.9 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.7.10 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.7.9';
+  var APP_VERSION = '1.7.10';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', sage: '#eef2ec', dark: '#12151b', espresso: '#1e1a16' };
@@ -630,15 +630,13 @@
     if (m) {
       if (m.hl && HL_COLORS.indexOf(m.hl) >= 0) e.classList.add('hl-' + m.hl);
       if (m.bm) flags.appendChild(svgIcon('bookmark', 'flag-bm'));
-      if (m.note) flags.appendChild(svgIcon('note', 'flag-note'));
+      // v1.7.10: 묵상 메모는 보관함 > 메모 탭에서만 보인다 — 읽기 화면 절 옆 메모 아이콘(.flag-note)은 표시하지 않는다
     }
-    flags.hidden = !(m && (m.bm || m.note));
+    // v1.7.10: 읽기 화면 절 표시(.vflags)는 북마크가 있을 때만 연다 (메모만 있는 절은 숨김)
+    flags.hidden = !(m && m.bm);
     var old = e.querySelector('.vnote');
     if (old) old.remove();
-    if (m && m.note) {
-      var n = el('span', 'vnote', m.note);
-      e.appendChild(n);
-    }
+    // v1.7.10: 절 아래 메모 미리보기(.vnote)는 읽기 화면에 그리지 않는다 (메모 내용은 보관함 > 메모 탭에서 확인·수정)
   }
 
   function refreshVerseEl(b, c, v) {

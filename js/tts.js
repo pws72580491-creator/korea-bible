@@ -48,7 +48,8 @@
                cloudPlayFrom() 에서도 재사용한 선요청 약속이 aborted 이면 같은 절을 새로 요청해 조용히 멈추는 것을 막는다(이중 방어)
              (2) 미리 듣기 정상 종료 시(previewSucceeded) 미리 듣기 때문에 멈춰 둔 본문 듣기(previewPausedMain)를 resume() 으로 이어 준다 — 연속 미리 듣기에서는 이미 true 인 플래그를 유지
              (3) Google Cloud TTS 요청을 ?key= URL 쿼리 대신 X-Goog-Api-Key HTTP 헤더로 전송 (키가 주소·로그에 남지 않음)
-   신구약 성경읽기 v1.7.9 */
+   - v1.7.10: 버전 표기 1.7.10 (음성 기능 변경 없음)
+   신구약 성경읽기 v1.7.10 */
 (function (root) {
   'use strict';
 
