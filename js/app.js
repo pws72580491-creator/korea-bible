@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.8.0 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.8.1 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.8.0';
+  var APP_VERSION = '1.8.1';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', sage: '#eef2ec', dark: '#12151b', espresso: '#1e1a16' };
@@ -698,8 +698,19 @@
     else if (activeView === 'plan') title = planMode() === 'readingjesus' ? '리딩지져스 45주' : '365일 통독표';
     else title = VIEW_TITLES[activeView] || '신구약 성경읽기';
     $('appbar-title').textContent = title;
-    // v1.8.0: 성경 대조가 켜져 있으면 상단 번역본 칩에 「· 대조」를 간결하게 붙인다
-    $('trans-chip-label').textContent = activeTranslationName() + (compareActive() ? ' · 대조' : '');
+    updateTransChip();
+  }
+  // v1.8.1: 상단 번역본 칩 — 대조가 켜져 있으면 「주 역본 | 비교 역본 (대조)」 (예: 개역한글 | 현대어성경 (대조))
+  //   · 이름 부분(.tcl-main)만 말줄임하고 「(대조)」(.tcl-mode)는 끝까지 남겨 긴 이름도 앱바가 깨지지 않는다
+  function updateTransChip() {
+    var lbl = $('trans-chip-label');
+    if (!lbl) return;
+    lbl.textContent = '';
+    var cid = compareTargetId();
+    if (!cid) { lbl.appendChild(el('span', 'tcl-main', activeTranslationName())); return; }
+    lbl.appendChild(el('span', 'tcl-main', activeTranslationName() + ' | ' + transNameById(cid)));
+    lbl.appendChild(document.createTextNode(' '));
+    lbl.appendChild(el('span', 'tcl-mode', '(대조)'));
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -734,6 +745,8 @@
   // ══════════════════════════════════════════════════════════════════
   // v1.8.0: 읽기 화면 절 아래 위·아래 대조 (.vcompare)
   //   · 주 역본 본문은 그대로 두고, 켜져 있을 때만 각 절 바로 아래에 비교 역본 1개를 작고 차분하게 덧붙인다
+  //   · v1.8.1: 절마다 반복되던 역본 이름 라벨(.vcompare-label)과 왼쪽 세로선을 없애고, 들여쓴 회색 본문만 표시
+  //     (두 역본 이름은 상단 번역본 칩 「주 역본 | 비교 역본 (대조)」에 이미 나온다. 절 시트의 전체 역본 비교 라벨은 그대로)
   //   · 비교 역본에 그 절이 없으면 빈 박스를 만들지 않고 조용히 생략한다
   //   · 개인 번역본은 IndexedDB 에서 비동기로 불러오며 세대 토큰(compareSeq)으로 늦은 응답을 막는다
   // ══════════════════════════════════════════════════════════════════
@@ -750,7 +763,7 @@
     var cid = compareTargetId();
     if (!cid || !KRV) return;
     var b = current.b, c = current.c;
-    function apply(texts, tid, name) {
+    function apply(texts, tid) {
       if (!texts) return;
       var added = 0;
       for (var j = 0; j < chapterVerses.length; j++) {
@@ -761,7 +774,6 @@
         if (!ve || ve.querySelector('.vcompare')) continue;
         var box = el('span', 'vcompare');
         box.dataset.trans = tid;
-        box.appendChild(el('span', 'vcompare-label', name));
         box.appendChild(el('span', 'vcompare-text', t));
         ve.appendChild(box);
         added++;
@@ -770,12 +782,12 @@
     }
     if (cid === 'krv') {
       var kbk = KRV.books[b - 1];
-      apply(kbk ? (kbk.chapters[c - 1] || null) : null, 'krv', '개역한글');
+      apply(kbk ? (kbk.chapters[c - 1] || null) : null, 'krv');
       return;
     }
     var rec = customCache[cid];
     if (rec) {
-      apply(transChapterTexts(cid, b, c), cid, rec.name);
+      apply(transChapterTexts(cid, b, c), cid);
       return;
     }
     loadCustom(cid).then(function (rec2) {
@@ -783,7 +795,7 @@
       if (seq !== compareSeq) return;
       if (current.b !== b || current.c !== c) return;
       if (compareTargetId() !== cid) return;
-      apply(transChapterTexts(cid, b, c), cid, rec2.name);
+      apply(transChapterTexts(cid, b, c), cid);
     }).catch(function () { /* 불러오지 못한 비교 역본은 조용히 생략 */ });
   }
 
