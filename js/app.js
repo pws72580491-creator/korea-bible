@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.7.7 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.7.8 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.7.7';
+  var APP_VERSION = '1.7.8';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', sage: '#eef2ec', dark: '#12151b', espresso: '#1e1a16' };
@@ -799,7 +799,12 @@
         // v1.6.3: 자동 장 넘김(replace:true)은 히스토리를 새로 쌓지 않고 현재 항목의 주소만 바꾼다
         // v1.6.7: 다른 탭을 보며 자동 넘김(noView)이 일어난 경우에도 주소 해시를 새 장으로 맞춘다 —
         //          새로고침해도 옛 장이 아니라 지금 듣는 장이 열리게 (히스토리는 쌓지 않는다)
-        if ((opts.replace || opts.noView) && history.replaceState) history.replaceState({ b: b, c: c }, '', '#' + b + '-' + c);
+        // v1.7.8: 오버레이가 열린 채 자동 장 넘김 등으로 주소만 바꿀 때는 뒤로 가기 보호 표시(kbOverlay)를 유지한다
+        if ((opts.replace || opts.noView) && history.replaceState) {
+          var hstate = { b: b, c: c };
+          if (anyOverlayOpen() && history.state && history.state.kbOverlay) hstate.kbOverlay = true;
+          history.replaceState(hstate, '', '#' + b + '-' + c);
+        }
         else { history.pushState({ b: b, c: c }, '', '#' + b + '-' + c); appHistoryDepth++; }
       } catch (e) {}
     } else if (opts.replace) {
@@ -855,19 +860,23 @@
   // ══════════════════════════════════════════════════════════════════
   function setMarkField(b, c, v, field, value) {
     var k = vkey(b, c, v);
-    var m = marksMap[k] || {};
+    var prev = marksMap[k];   // v1.7.8: 저장 실패에 대비해 변경 전 표시를 복사해 둔다
+    var m = prev ? Object.assign({}, prev) : {};
     if (value) m[field] = value; else delete m[field];
     if (Object.keys(m).length === 0) delete marksMap[k];
     else { m.t = Date.now(); marksMap[k] = m; }
     var saved = saveMarks();   // v1.7.7: 실패하면 saveMarks → saveOk 가 안내한다
+    if (!saved) { if (prev) marksMap[k] = prev; else delete marksMap[k]; }   // v1.7.8: 저장 실패 — 화면을 실제 저장 상태로 되돌린다
     refreshVerseEl(b, c, v);
     return saved;
   }
   function removeWholeMark(b, c, v) {
-    delete marksMap[vkey(b, c, v)];
+    var k = vkey(b, c, v), prev = marksMap[k];
+    delete marksMap[k];
     var saved = saveMarks();
+    if (!saved && prev) marksMap[k] = prev;   // v1.7.8: 저장 실패 — 삭제를 되돌려 화면과 실제 저장 상태를 맞춘다
     refreshVerseEl(b, c, v);
-    memoDraftClear(b, c, v);   // v1.6.7: 표시를 지우면 임시 초안도 함께 지운다
+    if (saved) memoDraftClear(b, c, v);   // v1.6.7: 표시를 지우면 임시 초안도 함께 지운다 (v1.7.8: 저장에 성공했을 때만)
     return saved;
   }
 
@@ -983,6 +992,8 @@
     var saved = setMarkField(b, c, v, 'note', val);
     if (!saved) {
       // v1.7.7: 저장 실패 — 입력한 메모를 잃지 않게 초안을 그대로 두고, '저장됨' 표시·성공 토스트는 띄우지 않는다 (실패 토스트는 saveMarks 가 이미 띄움)
+      // v1.7.8: 화면은 저장 전 메모로 되돌아갔으므로 입력 중인 내용을 임시 초안에 남겨 둔다 (디바운스가 아직 저장하지 않은 경우 포함)
+      memoDraftSet(b, c, v, $('vs-note').value);
       sheetNoteDirty = true;
       $('vs-note-status').textContent = '저장하지 못했습니다';
       return;
@@ -3749,6 +3760,7 @@
       });
       Store.setReadMap(mergedRead);
       var readBackupSaved = lastStoreSaveOk();   // v1.7.7: 읽음 기록 저장 성공 여부
+      var restoredNotes = [];   // v1.7.8: 백업에서 메모를 되살린 절 — 저장에 성공하면 그 절의 옛 초안을 지운다
       Object.keys(inMarks).forEach(function (k) {
         if (!/^\d{1,2}:\d{1,3}:\d{1,3}$/.test(k)) return;
         var p = k.split(':'), b = +p[0], c = +p[1], v = +p[2];
@@ -3767,6 +3779,7 @@
           Object.keys(clean).forEach(function (f) { merged[f] = clean[f]; });
           merged.t = m.t || Date.now();
           marksMap[k] = merged;
+          if (clean.note) restoredNotes.push([b, c, v]);
         }
       });
       if (data.settings && typeof data.settings === 'object') {
@@ -3826,7 +3839,10 @@
       }
       var backupSaved = readBackupSaved;
       if (!saveSettings()) backupSaved = false;
-      if (!saveMarks()) backupSaved = false;
+      var marksSaved = saveMarks();
+      if (!marksSaved) backupSaved = false;
+      // v1.7.8: 백업의 메모를 되살린 절의 옛 임시 초안을 지운다 (표시 저장에 실패하면 초안을 유지)
+      else restoredNotes.forEach(function (r) { memoDraftClear(r[0], r[1], r[2]); });
       if (!savePlanChecks()) backupSaved = false;
       // v1.7.2: 이어 듣기 위치(kb.ttsResume.v1) — 백업에 있으면 검증해 더 최근 위치로 합치고, 없는 예전 백업은 지금 값을 그대로 둔다
       var resumeRestored = false;

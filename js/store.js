@@ -1,6 +1,6 @@
 /* 저장소 계층 — 설정·읽음(장별 횟수·연도별 횟수·날짜별 횟수)·표시·이어 듣기 위치(구약·신약 별도 v1.7.0)·장별 재생 절 누적·Google TTS 월간 사용량(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
-   신구약 성경읽기 v1.7.7 */
-/* v1.7.7: rawSet 실패(저장 공간 초과 등) 여부를 lastSaveOk 로 노출 · 저장 실패 시 incrementRead/decrementRead 는 메모리 상태를 저장 전으로 되돌림 */
+   신구약 성경읽기 v1.7.8 */
+/* v1.7.8: 버전 표기 1.7.8 (저장소 동작 변경 없음) — v1.7.7: rawSet 실패(저장 공간 초과 등) 여부를 lastSaveOk 로 노출 · 저장 실패 시 incrementRead/decrementRead 는 메모리 상태를 저장 전으로 되돌림 */
 (function (root) {
   'use strict';
 
