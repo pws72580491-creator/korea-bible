@@ -1,6 +1,8 @@
 /* 저장소 계층 — 설정·읽음(장별 횟수·연도별 횟수·날짜별 횟수)·표시·이어 듣기 위치(구약·신약 별도 v1.7.0)·장별 재생 절 누적·Google TTS 월간 사용량(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
-   신구약 성경읽기 v1.7.8 */
-/* v1.7.8: 버전 표기 1.7.8 (저장소 동작 변경 없음) — v1.7.7: rawSet 실패(저장 공간 초과 등) 여부를 lastSaveOk 로 노출 · 저장 실패 시 incrementRead/decrementRead 는 메모리 상태를 저장 전으로 되돌림 */
+   신구약 성경읽기 v1.7.9 */
+/* v1.7.9: (1) BStore.isPersistent() — localStorage 를 쓸 수 없어 메모리 폴백으로 동작하는지 노출 (앱이 시작 때 경고 안내)
+             (2) storage 이벤트로 다른 탭의 읽음 기록 변경 시 캐시 무효화 · saveReadMap() 전에 저장소의 최신 readMap 과 3방향 장별 병합(count·years·days max)으로 다중 탭 덮어쓰기 방지 · setReadMap(map, force) 롤백용 강제 저장
+           v1.7.8: 버전 표기 1.7.8 (저장소 동작 변경 없음) — v1.7.7: rawSet 실패(저장 공간 초과 등) 여부를 lastSaveOk 로 노출 · 저장 실패 시 incrementRead/decrementRead 는 메모리 상태를 저장 전으로 되돌림 */
 (function (root) {
   'use strict';
 
@@ -91,6 +93,10 @@
     remove(String(key || '') + CORRUPT_BACKUP_SUFFIX);
     return true;
   }
+
+  // v1.7.9: localStorage 를 쓸 수 없는 환경(사생활 보호 모드·저장 차단 등)이면 ls === null 이 되어 메모리(mem)로만 동작한다.
+  //   앱이 시작 때 이 값으로 "저장되지 않음" 경고를 띄울 수 있게 노출한다.
+  function isPersistent() { return ls !== null; }
 
   // ── 읽음 기록 · 회독/연간 몇 독 (v1.4.0) ──────────────────────────
   // kb.read.v1: { "1:1": { count: 2, years: { "2026": 2, "2025": 1 }, last: 1797592764696, days: { "2026-12-25": 2 } }, … }
@@ -234,9 +240,12 @@
   }
 
   var readMap = null;
-  function loadReadMap() {
-    if (readMap) return readMap;
-    var raw = load(KEYS.read, {});
+  // v1.7.9: 다중 탭 병합 기준 — 이 탭이 마지막으로 저장소와 맞춘 raw 문자열과 그때의 지도.
+  //   saveReadMap() 전에 저장소의 최신 값과 3방향 병합(이 탭만 바꿈→이 탭 값, 다른 탭만 바꿈→저장소 값, 둘 다 바꿈→장별 max)을 해
+  //   두 탭에서 동시에 읽음 체크를 해도 서로의 기록을 덮어쓰지 않는다.
+  var syncedReadRaw = null;
+  var syncedReadMap = null;
+  function normalizeReadMapObject(raw) {
     var out = {}, dirty = false;
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
       Object.keys(raw).forEach(function (k) {
@@ -251,14 +260,97 @@
         out[key] = ent;
       });
     } else if (raw != null && typeof raw === 'object') { dirty = true; }
-    readMap = out;
-    if (dirty) save(KEYS.read, readMap);   // 옛 데이터 → 새 형식으로 자동 이전 저장
+    return { map: out, dirty: dirty };
+  }
+  function mapForJson(m) { return JSON.parse(JSON.stringify(m || {})); }
+  function noteReadSynced() {
+    syncedReadRaw = rawGet(KEYS.read);
+    syncedReadMap = mapForJson(readMap || {});
+  }
+  function loadReadMap() {
+    if (readMap) return readMap;
+    var raw = load(KEYS.read, {});
+    var norm = normalizeReadMapObject(raw);
+    readMap = norm.map;
+    if (norm.dirty) save(KEYS.read, readMap);   // 옛 데이터 → 새 형식으로 자동 이전 저장
+    noteReadSynced();
     return readMap;
   }
-  function saveReadMap() { return save(KEYS.read, loadReadMap()); }
+  // 저장소에 실제로 들어 있는 최신 읽음 지도(캐시를 건드리지 않는다) — 병합용
+  function peekDiskReadMap() {
+    var raw;
+    try { raw = ls ? ls.getItem(KEYS.read) : (mem[KEYS.read] != null ? mem[KEYS.read] : null); } catch (e) { raw = null; }
+    if (raw == null || raw === '') return { raw: raw, map: {} };
+    try { return { raw: raw, map: normalizeReadMapObject(JSON.parse(raw)).map }; }
+    catch (e) { return { raw: raw, map: null }; }   // 깨진 저장소 — 병합하지 않고 이 탭 값을 저장한다
+  }
+  function readEntryEqual(a, b) { return JSON.stringify(a || null) === JSON.stringify(b || null); }
+  // 같은 장을 두 탭이 각자 바꾼 경우 — count·years(연도별)·days(날짜별) 각각 더 큰 쪽(max)을 남긴다
+  function mergeReadEntryMax(a, b) {
+    if (!a) return mapForJson(b);
+    if (!b) return mapForJson(a);
+    var years = {};
+    [a.years, b.years].forEach(function (ys) {
+      if (!ys || typeof ys !== 'object') return;
+      Object.keys(ys).forEach(function (k) { var n = normalizeCount(ys[k]); if (n > 0) years[k] = Math.max(years[k] || 0, n); });
+    });
+    var sum = 0;
+    Object.keys(years).forEach(function (k) { sum += years[k]; });
+    var count = Math.max(normalizeCount(a.count), normalizeCount(b.count), sum);
+    if (count > sum) {
+      var y = String(yearOfTs(Math.max(a.last || 0, b.last || 0)));
+      years[y] = (years[y] || 0) + (count - sum);
+    }
+    var days = {};
+    [a.days, b.days].forEach(function (dm) {
+      if (!dm || typeof dm !== 'object') return;
+      Object.keys(dm).forEach(function (k) {
+        if (!RE_DATE_KEY.test(k)) return;
+        var n = normalizeCount(dm[k]);
+        if (n > 0) days[k] = Math.max(days[k] || 0, n);
+      });
+    });
+    return { count: count, years: years, last: Math.max(a.last || 0, b.last || 0), days: days };
+  }
+  function mergeReadMaps3(base, ours, theirs) {
+    base = base || {}; ours = ours || {}; theirs = theirs || {};
+    var out = {}, keys = {};
+    [base, ours, theirs].forEach(function (m) { Object.keys(m).forEach(function (k) { keys[k] = true; }); });
+    Object.keys(keys).forEach(function (k) {
+      var b = base[k] || null, o = ours[k] || null, t = theirs[k] || null;
+      var oChanged = !readEntryEqual(o, b), tChanged = !readEntryEqual(t, b);
+      var pick;
+      if (oChanged && !tChanged) pick = o;
+      else if (!oChanged && tChanged) pick = t;
+      else if (oChanged && tChanged) pick = mergeReadEntryMax(o, t);
+      else pick = o;
+      if (pick) out[k] = pick;
+    });
+    return out;
+  }
+  // v1.7.9: force=true 면 저장소와의 병합 없이 이 지도로 덮어쓴다 (백업 복원 실패 롤백 등)
+  function saveReadMap(force) {
+    var cur = loadReadMap();
+    var out = cur;
+    if (!force) {
+      var disk = peekDiskReadMap();
+      if (disk.map) {
+        if (syncedReadRaw === null) {
+          out = mergeReadMaps3({}, cur, disk.map);
+          readMap = out;
+        } else if (disk.raw !== syncedReadRaw) {
+          out = mergeReadMaps3(syncedReadMap || {}, cur, disk.map);
+          readMap = out;
+        }
+      }
+    }
+    var ok = save(KEYS.read, out);
+    if (ok) noteReadSynced();
+    return ok;
+  }
   function getReadMap() { return loadReadMap(); }
   function cloneReadMap() { return JSON.parse(JSON.stringify(loadReadMap())); }
-  function setReadMap(map) {
+  function setReadMap(map, force) {
     var out = {};
     if (map && typeof map === 'object') {
       Object.keys(map).forEach(function (k) {
@@ -269,7 +361,7 @@
       });
     }
     readMap = out;
-    saveReadMap();
+    saveReadMap(force === true);
     return readMap;
   }
   function getReadEntry(b, c) {
@@ -872,12 +964,30 @@
     return googleUsageLoad();
   }
 
+  // v1.7.9: 다른 탭의 저장소 변경(storage 이벤트) — 읽음 기록 캐시를 버리고, 앱(app.js)이 표시·설정 등을 다시 읽을 수 있게 알린다
+  var storageListeners = [];
+  function onStorageChange(fn) { if (typeof fn === 'function') storageListeners.push(fn); }
+  function handleStorageEvent(ev) {
+    var key = ev && typeof ev.key === 'string' ? ev.key : null;
+    if (!key || key === KEYS.read) {
+      readMap = null;
+      syncedReadRaw = null;
+      syncedReadMap = null;
+    }
+    for (var i = 0; i < storageListeners.length; i++) {
+      try { storageListeners[i]({ key: key, newValue: (ev && ev.newValue != null) ? ev.newValue : null }); } catch (e) {}
+    }
+  }
+  try { if (root.addEventListener) root.addEventListener('storage', handleStorageEvent); } catch (e) {}
+
   root.BStore = {
     KEYS: KEYS,
     load: load,
     save: save,
     remove: remove,
     lastSaveOk: function () { return lastSaveOk; },   // v1.7.7: 마지막 저장(rawSet) 성공 여부
+    isPersistent: isPersistent,                        // v1.7.9: localStorage 사용 가능 여부 (false = 메모리 폴백 — 닫으면 기록 사라짐)
+    onStorageChange: onStorageChange,                  // v1.7.9: 다른 탭 변경 알림 구독
     // 읽음 횟수 · 연도별 기록 · 몇 독 통계 (v1.4.0)
     CANON_CHAPTERS: CANON_CHAPTERS,
     TOTAL_CHAPTERS: TOTAL_CHAPTERS,

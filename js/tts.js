@@ -44,7 +44,11 @@
    - v1.7.7: (1) 정지·일시정지 직전에 요청한 WakeLock 이 늦게 도착해도 즉시 해제하고 wakelock 에 저장하지 않는다(세대 토큰 wakeSeq)
              (2) 무료 AI 음성 재생 실패 안내 문구의 중복 단어 오타 제거 ('무료 AI 음성을 재생하지 못했습니다 · 다시 시도해 주세요')
    - v1.7.8: 버전 표기 1.7.8 (음성 기능 변경 없음)
-   신구약 성경읽기 v1.7.8 */
+   - v1.7.9: (1) seekVerse() 에서 abortAllRequests() 직후 clearPrefetch() 로 중단된 선요청 약속을 버리고,
+               cloudPlayFrom() 에서도 재사용한 선요청 약속이 aborted 이면 같은 절을 새로 요청해 조용히 멈추는 것을 막는다(이중 방어)
+             (2) 미리 듣기 정상 종료 시(previewSucceeded) 미리 듣기 때문에 멈춰 둔 본문 듣기(previewPausedMain)를 resume() 으로 이어 준다 — 연속 미리 듣기에서는 이미 true 인 플래그를 유지
+             (3) Google Cloud TTS 요청을 ?key= URL 쿼리 대신 X-Goog-Api-Key HTTP 헤더로 전송 (키가 주소·로그에 남지 않음)
+   신구약 성경읽기 v1.7.9 */
 (function (root) {
   'use strict';
 
@@ -499,11 +503,11 @@
   function seekVerse(i) {
     if (!isCloud() || !playing) return;
     if (i < 0) i = 0;
-    // 이동 전 현재 절의 진행 중·잔여 선요청은 버려서, aborted 된 약속을 다시 쓰지 않게 한다
-    if (items[idx]) delete prefetch[cloudKey(items[idx])];
+    // 이동 전 현재 절의 진행 중·잔여 선요청은 버린다 (v1.7.9: abortAllRequests 직후 clearPrefetch 로 aborted 된 약속을 재사용하지 않게)
     gen++;
     paused = false;
     abortAllRequests();
+    clearPrefetch();
     detachAudioHandlers(audioEl);
     try { if (audioEl) audioEl.pause(); } catch (e) {}
     idx = Math.max(0, Math.min(items.length, i));
@@ -844,10 +848,11 @@
     return st === 429 || (st >= 500 && st < 600);
   }
 
-  function googleRequestOnce(url, body) {
+  function googleRequestOnce(url, body, key) {
     return fetchWithTimeout(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      // v1.7.9: API 키를 URL 쿼리(?key=) 대신 X-Goog-Api-Key 헤더로 보낸다 (Google Cloud TTS v1/text:synthesize CORS 허용)
+      headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': String(key || '') },
       body: JSON.stringify(body)
     }, GOOGLE_TIMEOUT_MS, function (res) { return res.json(); }).then(function (out) {
       var data = out && out.value;
@@ -889,7 +894,7 @@
       lim.cap = cap;
       return Promise.reject(lim);
     }
-    var url = GOOGLE_TTS_URL + '?key=' + encodeURIComponent(key);
+    var url = GOOGLE_TTS_URL;   // v1.7.9: 키는 ?key= 쿼리가 아니라 X-Goog-Api-Key 헤더로 보낸다
     var body = {
       input: { text: s },
       voice: { languageCode: 'ko-KR', name: voiceName },
@@ -900,7 +905,7 @@
     var attempt = 0;
     function run() {
       attempt++;
-      return googleRequestOnce(url, body).then(function (blob) {
+      return googleRequestOnce(url, body, key).then(function (blob) {
         // v1.6.3 (B9): 유효한 audioContent 를 실제로 받은 뒤에만 글자 수를 기록한다 (실패한 요청은 상한을 앞당기지 않음)
         recordGoogleUsage(family, s.length);
         return blob;
@@ -1184,6 +1189,7 @@
     var item = items[i];
     var key = cloudKey(item);
     var p = opts.fresh ? null : (prefetch[key] || null);
+    var reused = !!p;
     if (!p) {
       p = loadAudioSafe(item, key);
       // v1.5.8: 받는 중인 요청을 보관 — 일시정지 후 바로 재개해도 같은 절을 두 번 요청하지 않는다
@@ -1202,7 +1208,11 @@
         if (prefetch[key] === p) delete prefetch[key];
         if (pending && pending.gen === myGen && pending.i === i) pending = null;
         var err = res && res.err;
-        if (err && err.code === 'aborted') return;
+        if (err && err.code === 'aborted') {
+          // v1.7.9: 재사용한 선요청 약속이 이미 끊겨(aborted) 있었더라도 이 세대가 아직 유효하고 멈추지 않았으면 같은 절을 새로 요청해 재개한다 (이중 방어)
+          if (reused && !opts.replayed) { cloudPlayFrom(i, { fresh: true, replayed: true }); }
+          return;
+        }
         if (eff === 'google' && isGoogleKeyError(err)) {
           // v1.6.7: API 키 무효 — 일시 오류로 우회하지 않고 키를 확인하라는 안내와 함께 정지한다
           failCloud('google-key');
@@ -1645,6 +1655,22 @@
     if (resumeMain && playing && paused && isCloud() && !previewAudio) resume();
   }
 
+  // v1.7.9: 미리 듣기 정상 종료 — 미리 듣기 때문에 멈춰 둔 본문 듣기(previewPausedMain === true)를 resume() 으로 이어 준다.
+  //          그 사이 사용자가 직접 정지·일시정지했거나 본문을 직접 재개했으면 previewPausedMain 이 false 라 건드리지 않는다.
+  function previewSucceeded() {
+    var resumeMain = previewPausedMain;
+    previewPausedMain = false;
+    stopPreviewAudio();
+    if (resumeMain && playing && paused) resume();
+  }
+
+  // v1.7.9: 미리 듣기 시작 전에 본문 듣기 중이면 잠시 멈춘다.
+  //          연속 미리 듣기에서 이미 previewPausedMain === true 이면 false 로 덮어쓰지 않고 그대로 유지한다.
+  function holdMainForPreview() {
+    if (previewPausedMain) return;
+    if (playing && !paused) { pause(); previewPausedMain = true; }
+  }
+
   function playPreviewBlob(blob, myGen, errCode, useRate) {
     if (myGen !== previewGen) return;
     var url;
@@ -1660,7 +1686,10 @@
     // v1.5.7: defaultPlaybackRate 도 함께 설정 (재생 시작·로드 때 배속이 1.0 으로 되돌아가는 문제 방지)
     try { a.defaultPlaybackRate = a.playbackRate = clampRate(useRate != null ? useRate : 1.0); } catch (e) {}
     try { a.preservesPitch = true; a.mozPreservesPitch = true; a.webkitPreservesPitch = true; } catch (e) {}
-    a.onended = function () { if (previewAudio === a) stopPreviewAudio(); };
+    a.onended = function () {
+      // v1.7.9: 미리 듣기가 정상 종료되면 멈춰 둔 본문 듣기를 이어 준다
+      if (previewAudio === a) previewSucceeded();
+    };
     a.onerror = function () {
       if (previewAudio !== a || myGen !== previewGen) return;
       stopPreviewAudio();
@@ -1681,8 +1710,7 @@
       var evname = isValidEdgeVoice(voiceUriOrName) ? String(voiceUriOrName) : edgeVoice;
       var er = clampRate(previewRate != null ? previewRate : 1.0);
       try {
-        previewPausedMain = false;
-        if (playing && !paused) { pause(); previewPausedMain = true; }   // 본문 듣기 중이면 잠시 멈추고 미리 듣기
+        holdMainForPreview();
         stopPreviewAudio();
         var emyGen = previewGen;
         requestEdgeAudio(PREVIEW_TEXT, evname).then(function (blob) {
@@ -1701,8 +1729,7 @@
       var vname = (voiceUriOrName && /^ko-KR-/.test(String(voiceUriOrName))) ? String(voiceUriOrName) : googleVoice;
       var r = clampRate(previewRate != null ? previewRate : 1.0);
       try {
-        previewPausedMain = false;
-        if (playing && !paused) { pause(); previewPausedMain = true; }   // 본문 듣기 중이면 잠시 멈추고 미리 듣기
+        holdMainForPreview();
         stopPreviewAudio();
         var myGen = previewGen;
         requestGoogleAudio(PREVIEW_TEXT, vname, apiKey).then(function (blob) {
@@ -1718,15 +1745,19 @@
 
     if (!deviceSupported) return false;
     try {
-      previewPausedMain = false;
-      if (playing && !paused) { pause(); previewPausedMain = true; }   // 본문 듣기 중이면 잠시 멈추고 미리 듣기
+      holdMainForPreview();
       stopPreviewAudio();
       previewUtter = null;
       try { synth.cancel(); } catch (e) {}
+      var dGen = previewGen;
       var u = makeUtterance(PREVIEW_TEXT, voiceUriOrName || selectedVoiceURI, previewRate != null ? previewRate : 1.0);
       previewUtter = u;
       u.onstart = function () { errStreak = 0; };
-      u.onend = function () { if (previewUtter === u) previewUtter = null; };
+      u.onend = function () {
+        if (previewUtter === u) previewUtter = null;
+        if (dGen !== previewGen) return;   // 이미 다른 미리 듣기·정지로 바뀐 옛 발화
+        previewSucceeded();   // v1.7.9: 기기 내장 음성 미리 듣기 정상 종료 → 멈춰 둔 본문 듣기 재개
+      };
       u.onerror = function () { if (previewUtter === u) previewUtter = null; };
       setTimeout(function () {
         if (previewUtter !== u) return;

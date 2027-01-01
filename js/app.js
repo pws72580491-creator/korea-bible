@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.7.8 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.7.9 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.7.8';
+  var APP_VERSION = '1.7.9';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', sage: '#eef2ec', dark: '#12151b', espresso: '#1e1a16' };
@@ -255,6 +255,8 @@
       if (customCache[id]) { resolve(customCache[id]); return; }
       Store.getBible(id).then(function (rec) {
         if (!rec) { reject(new Error('저장된 번역본을 찾지 못했습니다.')); return; }
+        // v1.7.9: 불러오는 사이 삭제된 번역본이면 캐시에 다시 넣지 않고 거부한다
+        if (!customMeta.some(function (m) { return m.id === id; })) { reject(new Error('삭제된 번역본입니다.')); return; }
         customCache[id] = prepRecord(rec);
         resolve(customCache[id]);
       }).catch(reject);
@@ -2980,10 +2982,15 @@
     updateTtsBar();
   }
 
+  var translationSeq = 0;         // v1.7.9: 번역본 전환 세대 — 늦게 끝난 옛 요청이 최신 선택·삭제를 덮어쓰지 않게
+  var translationPending = null;  // v1.7.9: { seq, id } — 지금 불러오는 중인 번역본 (로딩 중 삭제 판별용)
+
   function setTranslation(mode, customId) {
-    stopTts();
-    if (TTS.clearPrefetch) TTS.clearPrefetch();   // v1.5.6: 번역본이 바뀌면 옛 번역본의 선요청(prefetch)을 버린다
+    var mySeq = ++translationSeq;   // v1.7.9: 새 선택마다 세대를 올려 이전 로딩 요청을 무효화한다
     if (mode === 'krv') {
+      translationPending = null;
+      stopTts();
+      if (TTS.clearPrefetch) TTS.clearPrefetch();   // v1.5.6: 번역본이 바뀌면 옛 번역본의 선요청(prefetch)을 버린다
       settings.translation = 'krv';
       var savedKrv = saveSettings();
       applyTranslationChange();
@@ -2992,14 +2999,25 @@
     }
     var id = customId || settings.activeCustomId;
     if (!id) { toast('불러온 성경 파일이 없습니다'); return Promise.resolve(); }
+    if (!customMeta.some(function (m) { return m.id === id; })) { toast('불러온 성경 파일이 없습니다'); return Promise.resolve(); }
+    translationPending = { seq: mySeq, id: id };
     return loadCustom(id).then(function () {
+      // v1.7.9: 그 사이 다른 번역본을 골랐거나 삭제됐으면 늦게 끝난 이 요청은 반영하지 않는다
+      if (mySeq !== translationSeq) return;
+      if (translationPending && translationPending.seq === mySeq) translationPending = null;
+      if (!customMeta.some(function (m) { return m.id === id; })) return;   // 로딩 중 삭제된 번역본은 재활성화하지 않는다
+      // v1.7.9: 전환이 확정되는 시점에 구 번역본 듣기를 멈춰 새 번역본과 섞이지 않게 한다
+      stopTts();
+      if (TTS.clearPrefetch) TTS.clearPrefetch();
       settings.translation = 'custom';
       settings.activeCustomId = id;
       var savedCustom = saveSettings();
       applyTranslationChange();
       if (savedCustom) toast('「' + activeTranslationName() + '」으로 바꿨습니다');
     }).catch(function (err) {
-      toast('번역본을 불러오지 못했습니다: ' + err.message);
+      if (mySeq !== translationSeq) return;
+      if (translationPending && translationPending.seq === mySeq) translationPending = null;
+      toast('번역본을 불러오지 못했습니다: ' + (err && err.message ? err.message : String(err)));
     });
   }
 
@@ -3133,6 +3151,8 @@
       del.appendChild(svgIcon('trash'));
       del.addEventListener('click', function () {
         if (!window.confirm('「' + m.name + '」 파일을 이 기기에서 삭제할까요?')) return;
+        // v1.7.9: 이 번역본을 불러오는 중이었다면 그 요청을 무효화한다 — 늦게 끝나도 삭제된 번역본이 재활성화되지 않게
+        if (translationPending && translationPending.id === m.id) { translationPending = null; translationSeq++; }
         // v1.5.8: 사용 중인 번역본을 지우면 그 본문을 읽던 듣기도 멈춘다
         if (settings.activeCustomId === m.id && !isKrv()) {
           stopTts();
@@ -3758,9 +3778,17 @@
         });
         mergedRead[k] = { count: cnt, years: years, last: Math.max(cur.last || 0, ent.last || 0), days: days };
       });
+      // v1.7.9: 복원 전 상태 스냅샷 — 어느 한 저장이라도 실패하면 메모리·저장소를 이 상태로 되돌린다 (부분 적용 방지)
+      var backupSnap = {
+        read: Store.cloneReadMap(),
+        marks: JSON.parse(JSON.stringify(marksMap || {})),
+        settings: JSON.parse(JSON.stringify(settings || {})),
+        planChecks: JSON.parse(JSON.stringify(planChecks || { plan: {}, rj: {} })),
+        customMeta: JSON.parse(JSON.stringify(customMeta || []))
+      };
       Store.setReadMap(mergedRead);
       var readBackupSaved = lastStoreSaveOk();   // v1.7.7: 읽음 기록 저장 성공 여부
-      var restoredNotes = [];   // v1.7.8: 백업에서 메모를 되살린 절 — 저장에 성공하면 그 절의 옛 초안을 지운다
+      var restoredNotes = [];   // v1.7.8: 백업에서 메모를 되살린 절 — 모든 저장에 성공하면 그 절의 옛 초안을 지운다
       Object.keys(inMarks).forEach(function (k) {
         if (!/^\d{1,2}:\d{1,3}:\d{1,3}$/.test(k)) return;
         var p = k.split(':'), b = +p[0], c = +p[1], v = +p[2];
@@ -3837,13 +3865,18 @@
           });
         });
       }
+      // v1.7.9: 저장 결과를 전부 확인한다 — 하나라도 실패하면 복원 전 스냅샷으로 롤백하고 성공 안내·초안 정리를 하지 않는다
       var backupSaved = readBackupSaved;
       if (!saveSettings()) backupSaved = false;
-      var marksSaved = saveMarks();
-      if (!marksSaved) backupSaved = false;
-      // v1.7.8: 백업의 메모를 되살린 절의 옛 임시 초안을 지운다 (표시 저장에 실패하면 초안을 유지)
-      else restoredNotes.forEach(function (r) { memoDraftClear(r[0], r[1], r[2]); });
+      if (!saveMarks()) backupSaved = false;
       if (!savePlanChecks()) backupSaved = false;
+      if (!backupSaved) {
+        rollbackBackupRestore(backupSnap);
+        toast('백업 복원을 저장하지 못해 이전 상태로 되돌렸습니다', 3400);
+        return;
+      }
+      // v1.7.8: 백업의 메모를 되살린 절의 옛 임시 초안을 지운다 (모든 저장에 성공했을 때만)
+      restoredNotes.forEach(function (r) { memoDraftClear(r[0], r[1], r[2]); });
       // v1.7.2: 이어 듣기 위치(kb.ttsResume.v1) — 백업에 있으면 검증해 더 최근 위치로 합치고, 없는 예전 백업은 지금 값을 그대로 둔다
       var resumeRestored = false;
       if (Object.prototype.hasOwnProperty.call(data, 'ttsResume') && Store.restoreTtsResumeFromBackup) {
@@ -3870,6 +3903,33 @@
     }).catch(function (err) {
       toast('복원하지 못했습니다: ' + (err && err.message ? err.message : err));
     });
+  }
+
+  // v1.7.9: 백업 복원이 중간에 실패했을 때 메모리와 저장소를 복원 전 스냅샷으로 되돌린다 (성공 토스트·초안 정리 없음)
+  function rollbackBackupRestore(snap) {
+    if (!snap) return;
+    try { Store.setReadMap(snap.read, true); } catch (e) {}
+    marksMap = snap.marks;
+    Object.keys(settings).forEach(function (k) { delete settings[k]; });
+    Object.keys(snap.settings).forEach(function (k) { settings[k] = snap.settings[k]; });
+    planChecks = snap.planChecks;
+    customMeta = snap.customMeta;
+    // 이미 저장돼 버린 키가 있으면 옛 값으로 덮어써 저장소도 되돌린다 (best-effort — 저장 공간 부족이면 실패할 수 있음)
+    try { Store.save(Store.KEYS.marks, marksMap); } catch (e) {}
+    try { Store.save(Store.KEYS.settings, settings); } catch (e) {}
+    try { Store.save(PLAN_CHECKS_KEY, planChecks); } catch (e) {}
+    try { Store.save(Store.KEYS.customMeta, customMeta); } catch (e) {}
+    try {
+      applyAppearance();
+      syncSettingsUI();
+      updateAppbar();
+      if (activeView !== 'reader') readerDirty = true;
+      if (activeView === 'reader') renderReader({ keepScroll: true });
+      else if (activeView === 'library') renderLibrary();
+      else if (activeView === 'plan') renderPlan();
+      else if (activeView === 'marks') renderMarks();
+      refreshAfterReadChange();
+    } catch (e) {}
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -4365,7 +4425,51 @@
     return null;
   }
 
+  // v1.7.9: 다른 탭이 저장소(읽음·표시·설정·통독표·번역본 목록)를 바꿨을 때 캐시를 다시 읽어 화면을 맞춘다
+  function handleExternalStorageChange(ev) {
+    var key = ev && typeof ev.key === 'string' ? ev.key : null;
+    var K = Store.KEYS;
+    try {
+      if (!key || key === K.marks) {
+        marksMap = Store.load(K.marks, {}) || {};
+        if (activeView === 'reader') renderReader({ keepScroll: true });
+        else if (activeView === 'marks') renderMarks();
+      }
+      if (!key || key === K.settings) {
+        var extSettings = loadSettings();
+        Object.keys(settings).forEach(function (k) { delete settings[k]; });
+        Object.keys(extSettings).forEach(function (k) { settings[k] = extSettings[k]; });
+        applyAppearance();
+        syncSettingsUI();
+        updateAppbar();
+        if (key) {
+          if (activeView === 'reader') renderReader({ keepScroll: true });
+          else if (activeView === 'plan') renderPlan();
+        }
+      }
+      if (!key || key === PLAN_CHECKS_KEY) {
+        planChecks = loadPlanChecks();
+        if (activeView === 'plan') renderPlan();
+      }
+      if (!key || key === K.customMeta) {
+        customMeta = Store.load(K.customMeta, []) || [];
+        if (!Array.isArray(customMeta)) customMeta = [];
+        renderCustomList();
+      }
+      if (!key || key === K.read) {
+        refreshAfterReadChange();
+        if (activeView === 'reader') updateFooter();
+      }
+    } catch (e) {}
+  }
+
   function boot() {
+    // v1.7.9: 기기 저장소(localStorage)를 쓸 수 없어 메모리로만 동작하는 환경이면 한 번 분명히 경고한다
+    if (typeof Store.isPersistent === 'function' && !Store.isPersistent()) {
+      toast('이 브라우저에서는 기기에 저장할 수 없어 앱을 닫으면 읽음·설정이 사라집니다', 5200);
+    }
+    // v1.7.9: 다른 탭의 저장소 변경 구독 — 읽음은 store.js 가 캐시를 비우고, 나머지 화면 상태는 여기서 다시 읽는다
+    if (typeof Store.onStorageChange === 'function') Store.onStorageChange(handleExternalStorageChange);
     renderFontGrid($('font-grid-settings'));
     renderFontGrid($('font-grid-quick'));
     applyAppearance();
