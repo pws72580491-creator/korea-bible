@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.7.10 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.8.0 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.7.10';
+  var APP_VERSION = '1.8.0';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', sage: '#eef2ec', dark: '#12151b', espresso: '#1e1a16' };
@@ -91,7 +91,10 @@
     // v1.6.7: 「오늘부터 다시 시작」을 누른 시각(ms) — 이 시각 이후에 읽은 장(last >= 기준 시각)만 그 계획의 완료로 체크한다.
     //          비어 있으면(기존 사용자·업그레이드) 기존대로 읽은 적이 있는 장(count >= 1)을 완료로 본다.
     planResetAt: null,             // 365일 통독표 다시 시작 기준 시각 (ms)
-    rjResetAt: null                // 리딩지져스 45주 다시 시작 기준 시각 (ms)
+    rjResetAt: null,               // 리딩지져스 45주 다시 시작 기준 시각 (ms)
+    // v1.8.0: 성경 대조 — 읽기 화면 각 절 아래에 비교 역본을 작고 차분하게 함께 보여 준다 (기본 꺼짐)
+    compareEnabled: false,         // 켜고 끄기 토글
+    compareId: ''                  // 비교 역본 id ('krv' | 불러온 개인 번역본 id)
   };
 
   var settings = loadSettings();
@@ -217,6 +220,8 @@
     if (!isValidDateStr(out.rjStart)) out.rjStart = null;
     if (!(typeof out.planResetAt === 'number' && isFinite(out.planResetAt) && out.planResetAt > 0)) out.planResetAt = null;
     if (!(typeof out.rjResetAt === 'number' && isFinite(out.rjResetAt) && out.rjResetAt > 0)) out.rjResetAt = null;
+    if (typeof out.compareEnabled !== 'boolean') out.compareEnabled = false;   // v1.8.0: 성경 대조 (기본 꺼짐)
+    if (typeof out.compareId !== 'string') out.compareId = '';
     return out;
   }
 
@@ -243,6 +248,86 @@
   function currentlyCustomId() { return isKrv() ? null : settings.activeCustomId; }
   // v1.5.6: AI 음성 캐시 키에 넣는 번역본 식별자 — 개역한글 'krv' · 내 번역본 'c-<불러온 파일 id>'
   function translationKey() { return isKrv() ? 'krv' : ('c-' + settings.activeCustomId); }
+
+  // ══════════════════════════════════════════════════════════════════
+  // v1.8.0: 성경 대조 — 역본 id 도우미 · 설정 조정
+  //   · 비교 대상은 내장 개역한글('krv') 또는 기기에 불러온 개인 번역본 id
+  //   · 비교 역본은 언제나 현재 읽는 주 역본과 달라야 한다
+  // ══════════════════════════════════════════════════════════════════
+  function activeTransId() { return isKrv() ? 'krv' : settings.activeCustomId; }
+  function transExistsById(id) {
+    if (id === 'krv') return true;
+    return !!id && customMeta.some(function (m) { return m.id === id; });
+  }
+  function transNameById(id) {
+    if (id === 'krv') return '개역한글';
+    var rec = customCache[id];
+    if (rec) return rec.name;
+    var meta = customMeta.filter(function (m) { return m.id === id; })[0];
+    return meta ? meta.name : '';
+  }
+  function availableTransIds() {
+    var ids = ['krv'];
+    customMeta.forEach(function (m) { ids.push(m.id); });
+    return ids;
+  }
+  function otherTransIds() {
+    var act = activeTransId();
+    return availableTransIds().filter(function (id) { return id !== act; });
+  }
+  // 지금 유효하게 대조 중인 비교 역본 id (꺼짐 · 주 역본과 같음 · 없는 역본이면 null)
+  function compareTargetId() {
+    if (!settings.compareEnabled) return null;
+    var cid = settings.compareId;
+    if (!cid || cid === activeTransId() || !transExistsById(cid)) return null;
+    return cid;
+  }
+  function compareActive() { return compareTargetId() !== null; }
+  // v1.8.0: 설정을 지금 주 역본 · 보유 역본 목록에 맞춘다.
+  //   - 켜져 있는데 비교 역본이 없거나 주 역본과 같아지면 다른 역본으로 자동 전환
+  //     (주 역본이 개역한글이면 첫 개인 역본, 개인 역본이면 개역한글)
+  //   - 다른 역본이 하나도 없으면 대조를 안전하게 끈다
+  function reconcileCompareSettings() {
+    var changed = false;
+    if (settings.compareId && !transExistsById(settings.compareId)) {
+      settings.compareId = '';
+      changed = true;
+    }
+    if (!settings.compareEnabled) return { changed: changed, compareId: null };
+    var act = activeTransId();
+    var cid = settings.compareId;
+    if (!cid || cid === act || !transExistsById(cid)) {
+      var others = availableTransIds().filter(function (id) { return id !== act; });
+      if (!others.length) {
+        settings.compareEnabled = false;
+        if (settings.compareId !== '') { settings.compareId = ''; changed = true; }
+        return { changed: true, compareId: null };
+      }
+      cid = (act !== 'krv' && others.indexOf('krv') >= 0) ? 'krv' : others[0];
+      settings.compareId = cid;
+      changed = true;
+    }
+    return { changed: changed, compareId: cid };
+  }
+  // 번역본 id 의 장 본문 배열 — undefined = 아직 불러오지 않음, null = 이 역본에 그 장 없음
+  function transChapterTexts(id, b, c) {
+    if (id === 'krv') {
+      var bk = KRV && KRV.books[b - 1];
+      return bk ? (bk.chapters[c - 1] || null) : null;
+    }
+    var rec = customCache[id];
+    if (!rec) return undefined;
+    var cb = rec.byId[b];
+    return cb ? (cb.chapters[c - 1] || null) : null;
+  }
+  // 번역본 id 의 절 본문 — undefined = 아직 불러오지 않음, null = 이 역본에 그 절 없음/빈 절
+  function transVerseText(id, b, c, v) {
+    var t = transChapterTexts(id, b, c);
+    if (t === undefined) return undefined;
+    if (!t) return null;
+    var s = t[v - 1];
+    return (typeof s === 'string' && s.trim()) ? s : null;
+  }
 
   function prepRecord(rec) {
     rec.byId = {};
@@ -613,7 +698,8 @@
     else if (activeView === 'plan') title = planMode() === 'readingjesus' ? '리딩지져스 45주' : '365일 통독표';
     else title = VIEW_TITLES[activeView] || '신구약 성경읽기';
     $('appbar-title').textContent = title;
-    $('trans-chip-label').textContent = activeTranslationName();
+    // v1.8.0: 성경 대조가 켜져 있으면 상단 번역본 칩에 「· 대조」를 간결하게 붙인다
+    $('trans-chip-label').textContent = activeTranslationName() + (compareActive() ? ' · 대조' : '');
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -643,6 +729,107 @@
     if (b !== current.b || c !== current.c) return;
     var e = document.getElementById('verse-' + b + '-' + c + '-' + v);
     if (e) applyMarkToEl(e, b, c, v);
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // v1.8.0: 읽기 화면 절 아래 위·아래 대조 (.vcompare)
+  //   · 주 역본 본문은 그대로 두고, 켜져 있을 때만 각 절 바로 아래에 비교 역본 1개를 작고 차분하게 덧붙인다
+  //   · 비교 역본에 그 절이 없으면 빈 박스를 만들지 않고 조용히 생략한다
+  //   · 개인 번역본은 IndexedDB 에서 비동기로 불러오며 세대 토큰(compareSeq)으로 늦은 응답을 막는다
+  // ══════════════════════════════════════════════════════════════════
+  var compareSeq = 0;
+  function renderCompare() {
+    var article = $('reader');
+    if (!article) return;
+    var seq = ++compareSeq;
+    var olds = article.querySelectorAll('.vcompare');
+    if (olds.length) {
+      for (var i = 0; i < olds.length; i++) olds[i].remove();
+      ttsScrollInvalidateGeom();
+    }
+    var cid = compareTargetId();
+    if (!cid || !KRV) return;
+    var b = current.b, c = current.c;
+    function apply(texts, tid, name) {
+      if (!texts) return;
+      var added = 0;
+      for (var j = 0; j < chapterVerses.length; j++) {
+        var vv = chapterVerses[j].v;
+        var t = texts[vv - 1];
+        if (typeof t !== 'string' || !t.trim()) continue;
+        var ve = document.getElementById('verse-' + b + '-' + c + '-' + vv);
+        if (!ve || ve.querySelector('.vcompare')) continue;
+        var box = el('span', 'vcompare');
+        box.dataset.trans = tid;
+        box.appendChild(el('span', 'vcompare-label', name));
+        box.appendChild(el('span', 'vcompare-text', t));
+        ve.appendChild(box);
+        added++;
+      }
+      if (added) ttsScrollInvalidateGeom();
+    }
+    if (cid === 'krv') {
+      var kbk = KRV.books[b - 1];
+      apply(kbk ? (kbk.chapters[c - 1] || null) : null, 'krv', '개역한글');
+      return;
+    }
+    var rec = customCache[cid];
+    if (rec) {
+      apply(transChapterTexts(cid, b, c), cid, rec.name);
+      return;
+    }
+    loadCustom(cid).then(function (rec2) {
+      // 세대 토큰 · 장 · 대조 상태를 다시 확인 — 그 사이 장을 옮기거나 대조를 끄고 바꾼 뒤 늦게 온 응답은 버린다
+      if (seq !== compareSeq) return;
+      if (current.b !== b || current.c !== c) return;
+      if (compareTargetId() !== cid) return;
+      apply(transChapterTexts(cid, b, c), cid, rec2.name);
+    }).catch(function () { /* 불러오지 못한 비교 역본은 조용히 생략 */ });
+  }
+
+  // v1.8.0: 설정 변경 직후 비교 상태를 맞추고 화면(칩 · 읽기 화면 · 메뉴)을 갱신한다
+  function applyCompareChange() {
+    updateAppbar();
+    renderCompare();
+    renderCompareMenu();
+    if ($('verse-sheet') && !$('verse-sheet').hidden) renderSheetCompare();
+  }
+  function setCompareEnabled(on) {
+    if (on) {
+      var others = otherTransIds();
+      if (!others.length) {
+        settings.compareEnabled = false;
+        settings.compareId = '';
+        var savedNo = saveSettings();
+        applyCompareChange();
+        if (savedNo) toast('번역본(JSON)을 불러오면 대조할 수 있어요', 2600);
+        return false;
+      }
+      settings.compareEnabled = true;
+      if (!settings.compareId || settings.compareId === activeTransId() || !transExistsById(settings.compareId)) {
+        settings.compareId = (activeTransId() !== 'krv' && others.indexOf('krv') >= 0) ? 'krv' : others[0];
+      }
+      var savedOn = saveSettings();
+      applyCompareChange();
+      if (savedOn) toast('성경 대조를 켰습니다 · 비교: ' + transNameById(settings.compareId), 2600);
+      return true;
+    }
+    settings.compareEnabled = false;
+    var savedOff = saveSettings();
+    applyCompareChange();
+    if (savedOff) toast('성경 대조를 껐습니다');
+    return true;
+  }
+  function setCompareId(id) {
+    if (!id) return false;
+    if (!transExistsById(id)) { toast('불러온 성경 파일이 없습니다'); renderCompareMenu(); return false; }
+    if (id === activeTransId()) { toast('지금 읽는 역본과 다른 역본을 골라 주세요'); renderCompareMenu(); return false; }
+    settings.compareId = id;
+    settings.compareEnabled = true;
+    var saved = saveSettings();
+    applyCompareChange();
+    if (saved) toast('성경 대조: ' + activeTranslationName() + ' ↔ ' + transNameById(id), 2600);
+    return true;
   }
 
   function renderReader(opts) {
@@ -718,6 +905,7 @@
     updateFooter();
     updateAppbar();
     updateGlobalProgress();
+    renderCompare();   // v1.8.0: 대조가 켜져 있으면 각 절 아래에 비교 역본을 덧붙인다 (꺼져 있으면 아무것도 않 함)
 
     // 스크롤 위치 · 대상 절로 이동
     if (opts.verse) {
@@ -959,6 +1147,7 @@
     $('vs-note-status').textContent = restored ? '임시 저장된 초안 · 저장되지 않음' : '';
     sheetNoteDirty = restored;
     updateSheetUI();
+    renderSheetCompare();   // v1.8.0: 시트 안 「역본 대조」 영역 — 불러온 모든 역본의 해당 절을 나란히 보여 준다
     $('verse-sheet').hidden = false;
     overlayMarkOpen('verse-sheet');   // v1.7.7: 연 순서 스택
     immersiveOverlayOpened();   // v1.7.1: 오버레이가 열리면 하단 메뉴를 보이고 재숨김 타이머를 취소한다
@@ -975,6 +1164,67 @@
     var bm = $('vs-bm');
     bm.classList.toggle('on', !!m.bm);
     $('vs-bm-label').textContent = m.bm ? '북마크됨' : '북마크';
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // v1.8.0: 절 시트 전체 역본 비교 (#vs-compare)
+  //   · 불러온 역본이 개역한글뿐이면 한 줄 안내만 보여 주고 접이식을 숨긴다
+  //   · 역본이 2개 이상이면 접이식 「역본 대조」 — 현재 읽는 역본을 맨 위에 두고 나머지를 모두 나란히
+  //   · 시트를 여닫거나 다른 절로 빠르게 옮겨도 늦게 온 응답이 다른 절을 덮지 않도록 세대 토큰(sheetCompareSeq)으로 막는다
+  // ══════════════════════════════════════════════════════════════════
+  var sheetCompareSeq = 0;
+  function renderSheetCompare() {
+    var details = $('vs-compare'), empty = $('vs-compare-empty'), list = $('vs-compare-list'), countEl = $('vs-compare-count');
+    if (!details || !list) return;
+    var seq = ++sheetCompareSeq;
+    var b = sheetCtx.b, c = sheetCtx.c, v = sheetCtx.v;
+    if (!b || !c || !v) return;
+    var hasCustom = customMeta.length > 0;
+    if (!hasCustom) {
+      details.hidden = true;
+      if (empty) { empty.hidden = false; empty.textContent = '다른 번역본을 불러오면 여기서 한눈에 대조할 수 있어요'; }
+      list.textContent = '';
+      return;
+    }
+    details.hidden = false;
+    if (empty) empty.hidden = true;
+    var act = activeTransId();
+    var ids = availableTransIds();
+    var ordered = [act].concat(ids.filter(function (x) { return x !== act; }));
+    if (countEl) countEl.textContent = ordered.length + '개 역본';
+    list.textContent = '';
+    ordered.forEach(function (id) {
+      var item = el('div', 'vs-compare-item' + (id === act ? ' current' : ''));
+      var head = el('div', 'vs-compare-head');
+      head.appendChild(el('span', 'vs-compare-name', transNameById(id)));
+      if (id === act) head.appendChild(el('span', 'vs-compare-cur', '현재 읽는 역본'));
+      item.appendChild(head);
+      var textEl = el('div', 'vs-compare-text');
+      var txt = transVerseText(id, b, c, v);
+      if (txt !== undefined) {
+        if (txt === null) { textEl.classList.add('missing'); textEl.textContent = '이 역본에는 해당 절이 없습니다'; }
+        else textEl.textContent = txt;
+      } else {
+        textEl.classList.add('loading');
+        textEl.textContent = '불러오는 중…';
+        loadCustom(id).then(function () {
+          if (seq !== sheetCompareSeq) return;
+          if ($('verse-sheet').hidden) return;
+          if (sheetCtx.b !== b || sheetCtx.c !== c || sheetCtx.v !== v) return;
+          var t2 = transVerseText(id, b, c, v);
+          textEl.classList.remove('loading');
+          if (t2 === null || t2 === undefined) { textEl.classList.add('missing'); textEl.textContent = '이 역본에는 해당 절이 없습니다'; }
+          else { textEl.textContent = t2; }
+        }).catch(function () {
+          if (seq !== sheetCompareSeq) return;
+          textEl.classList.remove('loading');
+          textEl.classList.add('missing');
+          textEl.textContent = '이 역본에는 해당 절이 없습니다';
+        });
+      }
+      item.appendChild(textEl);
+      list.appendChild(item);
+    });
   }
 
   function commitSheetNote(silent) {
@@ -1007,6 +1257,7 @@
   function closeVerseSheet(skipSave) {
     var ov = $('verse-sheet');
     if (ov.hidden) return;
+    sheetCompareSeq++;   // v1.8.0: 시트를 닫으면 진행 중인 비교 역본 불러오기 응답을 무효화한다
     // v1.5.6: 시트를 닫을 때 저장하지 않은 메모는 버리지 않고 조용히 저장한다 (아래 skipSave 는 호환용으로만 남김)
     if (sheetNoteDirty) commitSheetNote(true);
     ov.hidden = true;
@@ -1428,6 +1679,7 @@
       window.innerWidth || 0, window.innerHeight || 0,
       immersiveIsHidden() ? 'ih' : 'is',
       settings.fontSize, settings.lineHeight, settings.fontFamily, settings.translation || '',
+      compareActive() ? ('cmp:' + compareTargetId()) : 'cmp-off',   // v1.8.0: 대조 켜짐/비교 역본이 바뀌면 절 높이가 달라지므로 기하 캐시를 다시 잰다
       (document.body && document.body.className) || '', fsStatus
     ].join('|');
   }
@@ -2968,6 +3220,9 @@
   }
 
   function applyTranslationChange() {
+    // v1.8.0: 주 역본이 바뀌어 비교 역본과 겹치면 다른 역본으로 자동 전환하거나 대조를 끈다
+    var cmp = reconcileCompareSettings();
+    if (cmp.changed) saveSettings();
     // v1.5.6: 읽기 화면 밖(목차 등)에서 번역본을 바꾸면 readerDirty 를 세워 두었다가 읽기 화면으로 돌아올 때 다시 그린다
     readerDirty = true;
     if (activeView === 'reader') { renderReader({ keepScroll: false }); readerDirty = false; }
@@ -2978,6 +3233,7 @@
     refreshTranslationUI();
     renderCustomList();
     updateTtsBar();
+    renderCompareMenu();
   }
 
   var translationSeq = 0;         // v1.7.9: 번역본 전환 세대 — 늦게 끝난 옛 요청이 최신 선택·삭제를 덮어쓰지 않게
@@ -3045,12 +3301,47 @@
       it.addEventListener('click', function () { setTranslation('custom', m.id); closeTransModal(); });
       list.appendChild(it);
     });
+    renderCompareMenu();   // v1.8.0: 번역본 시트 안 「성경 대조」 토글 · 비교 역본 선택
     $('trans-modal').hidden = false;
     overlayMarkOpen('trans-modal');   // v1.7.7: 연 순서 스택
     immersiveOverlayOpened();
     pushOverlayHistory();
   }
   function closeTransModal() { $('trans-modal').hidden = true; overlayMarkClosed('trans-modal'); releaseOverlayHistory(); immersiveOverlayClosed(); }
+
+  // v1.8.0: 번역본 시트 안 「성경 대조」 영역 — 켜고 끄기 토글 + 비교 역본 선택
+  //   · 불러온 개인 번역본이 없으면 토글을 눌렀을 때 친절하게 안내하고, 아래 「내 성경 파일 불러오기」로 이동할 수 있다
+  //   · 비교 역본 목록에는 지금 주 역본으로 읽는 역본을 제외한다 (중복 대조 방지)
+  function renderCompareMenu() {
+    var cb = $('tc-enabled'), sel = $('tc-pick'), row = $('tc-pick-row'), empty = $('tc-empty'), sub = $('tc-sub');
+    if (!cb || !sel) return;
+    var others = otherTransIds();
+    if (!others.length) {
+      cb.checked = false;
+      cb.disabled = false;
+      if (row) row.hidden = true;
+      if (empty) empty.hidden = false;
+      if (sub) sub.textContent = '읽기 화면에 고른 비교 역본을 절 아래에 작게 함께 보여 줍니다.';
+      sel.textContent = '';
+      return;
+    }
+    cb.disabled = false;
+    cb.checked = compareActive();
+    if (row) row.hidden = false;
+    if (empty) empty.hidden = true;
+    if (sub) sub.textContent = '읽기 화면에 고른 비교 역본을 절 아래에 작게 함께 보여 줍니다.';
+    sel.textContent = '';
+    others.forEach(function (id) {
+      var o = document.createElement('option');
+      o.value = id;
+      o.textContent = transNameById(id) + (id === 'krv' ? ' (기본)' : '');
+      sel.appendChild(o);
+    });
+    var cur = compareTargetId();
+    if (cur && others.indexOf(cur) >= 0) sel.value = cur;
+    else if (settings.compareId && others.indexOf(settings.compareId) >= 0) sel.value = settings.compareId;
+    else sel.value = others[0];
+  }
 
   function readFileText(file) {
     return new Promise(function (resolve, reject) {
@@ -3160,14 +3451,26 @@
         delete customCache[m.id];
         customMeta = customMeta.filter(function (x) { return x.id !== m.id; });
         var metaDelSaved = saveCustomMeta();
+        // v1.8.0: 비교 역본으로 고른 번역본이 삭제되면 대조를 안전하게 끈다 (다른 역본으로 바꾸지 않고 해제)
+        if (settings.compareId === m.id) {
+          settings.compareEnabled = false;
+          settings.compareId = '';
+          if (!saveSettings()) metaDelSaved = false;
+        }
         if (settings.activeCustomId === m.id) {
           settings.activeCustomId = null;
           settings.translation = 'krv';
           if (!saveSettings()) metaDelSaved = false;
           applyTranslationChange();
         } else {
+          var cmpAfterDel = reconcileCompareSettings();
+          if (cmpAfterDel.changed) { if (!saveSettings()) metaDelSaved = false; }
+          updateAppbar();
+          renderCompare();
           renderCustomList();
+          renderCompareMenu();
         }
+        if (!$('verse-sheet').hidden) renderSheetCompare();
         if (metaDelSaved) toast('「' + m.name + '」을(를) 삭제했습니다');   // v1.7.7: 저장 실패 시 성공 안내 생략
       });
       item.appendChild(del);
@@ -3675,7 +3978,10 @@
         lastByTestament: {
           OT: settings.lastByTestament && settings.lastByTestament.OT ? { b: settings.lastByTestament.OT.b, c: settings.lastByTestament.OT.c } : null,
           NT: settings.lastByTestament && settings.lastByTestament.NT ? { b: settings.lastByTestament.NT.b, c: settings.lastByTestament.NT.c } : null
-        }
+        },
+        // v1.8.0: 성경 대조 설정 (비교 역본 id 가 이 기기에 없으면 복원 후 안전하게 조정된다)
+        compareEnabled: !!settings.compareEnabled,
+        compareId: typeof settings.compareId === 'string' ? settings.compareId : ''
       },
       plan: { start: settings.planStart, mode: settings.planMode, rjStart: settings.rjStart, resetAt: settings.planResetAt, rjResetAt: settings.rjResetAt },   // v1.6.0: 통독표 모드·리딩지져스 시작일 · v1.6.7: 다시 시작 기준 시각 (기존 start 는 그대로)
       read: Store.cloneReadMap(),   // v1.4.0: { count, years, last } · v1.5.9: days(날짜별 읽은 횟수) 포함 — 읽은 횟수·연도별·날짜별 기록 포함
@@ -3823,6 +4129,8 @@
         if (isValidEdgeVoice(s.ttsEdgeVoice)) settings.ttsEdgeVoice = s.ttsEdgeVoice;
         if (typeof s.autoScrollNext === 'boolean') settings.autoScrollNext = s.autoScrollNext;
         if (s.autoScrollSpeed >= 0.5 && s.autoScrollSpeed <= 3) settings.autoScrollSpeed = Number(s.autoScrollSpeed);
+        if (typeof s.compareEnabled === 'boolean') settings.compareEnabled = s.compareEnabled;   // v1.8.0: 성경 대조
+        if (typeof s.compareId === 'string') settings.compareId = s.compareId;
         // v1.7.0: 구약·신약 별도 「이어서 읽기」 위치 — 백업에 있으면 검증해 반영하고, 없는 예전 백업은 지금 값을 그대로 둔다
         if (s.lastByTestament && typeof s.lastByTestament === 'object') {
           ['OT', 'NT'].forEach(function (T) {
@@ -3833,6 +4141,8 @@
           });
         }
       }
+      // v1.8.0: 백업에서 되살린 대조 설정을 이 기기의 보유 역본에 맞춘다 (없는 비교 역본이면 자동 전환 또는 끔)
+      reconcileCompareSettings();
       var planResetFromBackup = { plan: false, rj: false };
       if (data.plan && typeof data.plan === 'object') {
         // v1.6.0: 기존 백업(plan.start 만)과 새 백업(plan.mode · plan.rjStart) 모두 호환 — 실제 존재하는 날짜만 반영
@@ -4233,6 +4543,12 @@
       renderMarks();
     });
 
+    // v1.8.0: 성경 대조 토글 · 비교 역본 선택 (번역본 시트 안)
+    var tcEnabled = $('tc-enabled');
+    if (tcEnabled) tcEnabled.addEventListener('change', function () { setCompareEnabled(!!this.checked); });
+    var tcPick = $('tc-pick');
+    if (tcPick) tcPick.addEventListener('change', function () { setCompareId(this.value); });
+
     // 설정 시트
     $('st-close').addEventListener('click', closeSettings);
     $('settings-modal').addEventListener('click', function (e) { if (e.target === $('settings-modal')) closeSettings(); });
@@ -4440,6 +4756,7 @@
         applyAppearance();
         syncSettingsUI();
         updateAppbar();
+        renderCompareMenu();
         if (key) {
           if (activeView === 'reader') renderReader({ keepScroll: true });
           else if (activeView === 'plan') renderPlan();
@@ -4453,6 +4770,7 @@
         customMeta = Store.load(K.customMeta, []) || [];
         if (!Array.isArray(customMeta)) customMeta = [];
         renderCustomList();
+        renderCompareMenu();
       }
       if (!key || key === K.read) {
         refreshAfterReadChange();
@@ -4511,6 +4829,9 @@
       }
 
       return ready.then(function () {
+        // v1.8.0: 저장된 대조 설정을 지금 보유 역본 · 주 역본에 맞춘다
+        var cmpBoot = reconcileCompareSettings();
+        if (cmpBoot.changed) saveSettings();
         var start = hashPos() || settings.lastPos || { b: 1, c: 1 };
         current = { b: clamp(+start.b || 1, 1, 66), c: 1 };
         current.c = clamp(+start.c || 1, 1, canonicalCount(current.b));
