@@ -1,8 +1,9 @@
-/* 서비스 워커 — 오프라인 캐시 (신구약 성경읽기 v1.7.10) */
+/* 서비스 워커 — 오프라인 캐시 (신구약 성경읽기 v1.8.0) */
 'use strict';
 
-const VERSION = 'v1.7.10';
+const VERSION = 'v1.8.0';
 const CACHE_NAME = 'korea-bible-' + VERSION;
+// v1.8.0: 셸 캐시 이름만 korea-bible-v1.8.0 으로 올린다 — 데이터 캐시(korea-bible-data-v1)는 분리 유지
 // v1.7.10: 셸 캐시 이름만 korea-bible-v1.7.10 으로 올린다 — 데이터 캐시(korea-bible-data-v1)는 분리 유지
 // v1.7.9: 본문 데이터(4.3MB)는 앱 버전과 분리된 데이터 전용 캐시에 둔다 — 앱 버전이 올라도 있으면 그대로 재사용한다
 const DATA_CACHE_NAME = 'korea-bible-data-v1';

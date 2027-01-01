@@ -1,5 +1,5 @@
 /* ══════════════════════════════════════════════════════════════════
-   신구약 성경읽기 v1.7.10 — style.css
+   신구약 성경읽기 v1.8.0 — style.css
    라이트 / 세피아 / 세이지 / 다크 / 에스프레소 테마 · 모바일 세로 화면 우선
    ══════════════════════════════════════════════════════════════════ */
 
@@ -173,8 +173,9 @@ button { -webkit-appearance: none; appearance: none; }
 .appbar-title { font-weight: 800; font-size: 16px; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .trans-chip {
   border: none; background: transparent; color: var(--accent); font-size: 12px; font-weight: 700;
-  padding: 2px 9px; border-radius: 99px; display: inline-flex; align-items: center; gap: 3px; cursor: pointer;
+  padding: 2px 9px; border-radius: 99px; display: inline-flex; align-items: center; gap: 3px; cursor: pointer; max-width: 100%;
 }
+#trans-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }   /* v1.8.0: 「… · 대조」도 한 줄 안에 */
 .trans-chip:active { background: var(--accent-soft); }
 .trans-chip .caret { font-size: 10px; opacity: .8; }
 .icon-btn {
@@ -240,6 +241,20 @@ body.tts-active .view { padding-bottom: calc(var(--nav-h) + 84px + env(safe-area
   background: var(--surface); border-radius: 0 8px 8px 0; font-family: var(--font-sans);
   font-size: 0.74em; line-height: 1.55; color: var(--text-2); white-space: pre-wrap;
 }
+/* v1.8.0: 성경 대조 — 절 아래에 비교 역본을 작고 차분하게 (모든 5개 테마 공통 변수 사용) */
+.verse .vcompare {
+  display: block; margin: 4px 0 1px; padding: 1px 0 1px 9px;
+  border-left: 2px solid var(--border-strong);
+  font-family: var(--font-read); font-size: 0.86em; line-height: 1.65; color: var(--text-2);
+  word-break: keep-all; overflow-wrap: anywhere;
+}
+.verse .vcompare .vcompare-label {
+  display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 99px;
+  background: var(--surface); color: var(--accent);
+  font-family: var(--font-sans); font-size: 0.68em; font-weight: 800; line-height: 1.55;
+  letter-spacing: -.01em; vertical-align: 0.06em;
+}
+.verse .vcompare .vcompare-text { white-space: pre-wrap; }
 .verse.hl-yellow { background: var(--hl-yellow); }
 .verse.hl-green { background: var(--hl-green); }
 .verse.hl-blue { background: var(--hl-blue); }
@@ -566,6 +581,38 @@ html[data-theme="espresso"] .result-text mark { background: #5a421d; color: #ffe
   border-radius: 12px; padding: 10px 12px; margin: 6px 0 12px; color: var(--text-2);
   word-break: keep-all; max-height: 112px; overflow-y: auto;
 }
+/* v1.8.0: 절 시트 안 접이식 「역본 대조」 */
+.vs-compare {
+  margin: 0 0 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg);
+}
+.vs-compare[hidden] { display: none !important; }
+.vs-compare > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px;
+  padding: 9px 12px; font-size: 12.5px; font-weight: 800; color: var(--text); outline: none;
+}
+.vs-compare > summary::-webkit-details-marker { display: none; }
+.vs-compare > summary::after {
+  content: "▾"; font-size: 11px; color: var(--muted); margin-left: 4px; transition: transform .15s ease;
+}
+.vs-compare[open] > summary::after { transform: rotate(180deg); }
+.vs-compare-title { font-size: 12.5px; font-weight: 800; color: var(--text); }
+.vs-compare-count { margin-left: auto; font-size: 11px; font-weight: 700; color: var(--muted); }
+.vs-compare-list { display: flex; flex-direction: column; gap: 8px; padding: 2px 12px 12px; }
+.vs-compare-item { border-left: 2px solid var(--border-strong); padding: 2px 0 2px 9px; }
+.vs-compare-item.current { border-left-color: var(--accent); }
+.vs-compare-head { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+.vs-compare-name { font-family: var(--font-sans); font-size: 11.5px; font-weight: 800; color: var(--accent); }
+.vs-compare-cur {
+  font-family: var(--font-sans); font-size: 9.5px; font-weight: 800; color: var(--accent-ink);
+  background: var(--accent); border-radius: 99px; padding: 1px 6px; line-height: 1.5;
+}
+.vs-compare-text {
+  font-family: var(--font-read); font-size: 14px; line-height: 1.6; color: var(--text-2);
+  word-break: keep-all; overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.vs-compare-text.loading, .vs-compare-text.missing { font-family: var(--font-sans); font-size: 12px; color: var(--muted); }
+.vs-compare-empty { font-size: 12px; line-height: 1.6; color: var(--muted); margin: 0 0 12px; }
+.vs-compare-empty[hidden] { display: none !important; }
 .vs-section { margin-bottom: 12px; }
 .vs-label { font-size: 12px; font-weight: 800; color: var(--text-2); margin-bottom: 6px; }
 .swatches { display: flex; gap: 8px; align-items: center; }
@@ -659,6 +706,22 @@ html[data-theme="espresso"] .import-result.err { background: #3a2420; color: #f0
 .trans-item .ti-check { margin-left: auto; color: var(--accent); opacity: 0; flex: 0 0 auto; }
 .trans-item.active .ti-check { opacity: 1; }
 .trans-badge { font-size: 10px; font-weight: 800; background: var(--accent); color: var(--accent-ink); border-radius: 99px; padding: 2px 7px; margin-left: 6px; vertical-align: 1px; }
+/* v1.8.0: 번역본 시트 안 「성경 대조」 토글 · 비교 역본 선택 */
+.trans-compare { border-top: 1px solid var(--border); margin: 4px 0 10px; padding-top: 12px; }
+.tc-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.tc-info { flex: 1; min-width: 0; }
+.tc-title { font-size: 13px; font-weight: 800; color: var(--text); }
+.tc-sub { font-size: 11.5px; line-height: 1.5; color: var(--text-2); margin-top: 2px; word-break: keep-all; }
+.tc-row .switch { flex: 0 0 auto; }
+.tc-pick-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.tc-pick-row[hidden] { display: none !important; }
+.tc-pick-label { font-size: 12px; font-weight: 800; color: var(--text-2); white-space: nowrap; flex: 0 0 auto; }
+#tc-pick {
+  flex: 1; min-width: 0; height: 38px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text); font-size: 13.5px; padding: 0 10px; font-family: inherit;
+}
+.tc-empty { margin: 8px 0 0; }
+.tc-empty[hidden] { display: none !important; }
 
 /* ── 토스트 · 로딩 ────────────────────────────────────────────────── */
 .toast {
