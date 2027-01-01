@@ -41,7 +41,9 @@
              (3) 기기 내장 음성이 5회 연속 오류로 정지할 때 조용히 멈추지 않고 'device-stopped' 오류로 알림
              (4) loadAudioSafe — 실제로 요청한 엔진·목소리의 캐시 키와 응답 키가 일치할 때만 BStore.ttsPut (Google 실패 → 무료 AI 음성 우회 경쟁 시 잘못된 키 캐시 방지)
              (5) ko-KR-Wavenet-B 성별 표기 남성 → 여성 (Google Cloud 공식 목소리 목록 FEMALE)
-   신구약 성경읽기 v1.6.7 */
+   - v1.7.7: (1) 정지·일시정지 직전에 요청한 WakeLock 이 늦게 도착해도 즉시 해제하고 wakelock 에 저장하지 않는다(세대 토큰 wakeSeq)
+             (2) 무료 AI 음성 재생 실패 안내 문구의 중복 단어 오타 제거 ('무료 AI 음성을 재생하지 못했습니다 · 다시 시도해 주세요')
+   신구약 성경읽기 v1.7.7 */
 (function (root) {
   'use strict';
 
@@ -59,6 +61,7 @@
   var rate = 1.0;
   var errStreak = 0;
   var wakelock = null;
+  var wakeSeq = 0;      // v1.7.7: WakeLock 요청 세대 — 늦게 도착한 lock 이 정지·일시정지 뒤에 남지 않게 확인용
   var handlers = {};
 
   // ── 음성 엔진 설정 ──────────────────────────────────────────────────
@@ -633,10 +636,16 @@
   }
 
   // ── WakeLock ────────────────────────────────────────────────────────
+  // v1.7.7: 요청이 늦게 resolve 될 때 이미 정지·일시정지되었으면 즉시 해제하고 wakelock 에 저장하지 않는다 (세대 토큰 + 상태 재확인)
   function acquireWake() {
     try {
       if (root.navigator && root.navigator.wakeLock && !wakelock) {
+        var seq = wakeSeq;
         root.navigator.wakeLock.request('screen').then(function (lock) {
+          if (!playing || paused || seq !== wakeSeq || wakelock) {
+            try { if (lock && lock.release) lock.release(); } catch (e) {}
+            return;
+          }
           wakelock = lock;
           try {
             lock.addEventListener('release', function () { if (wakelock === lock) wakelock = null; });
@@ -646,6 +655,7 @@
     } catch (e) {}
   }
   function releaseWake() {
+    wakeSeq++;   // v1.7.7: 진행 중인 요청이 늦게 도착해도 then 안에서 해제되게 한다
     try { if (wakelock) wakelock.release(); } catch (e) {}
     wakelock = null;
   }
@@ -1736,7 +1746,7 @@
     if (code === 'edge-timeout') return '무료 AI 음성 응답이 너무 늦습니다 · 잠시 후 다시 시도해 주세요';
     if (code === 'edge-bad-response') return '무료 AI 음성 응답이 불완전했습니다 · 다시 시도해 주세요';
     if (code === 'edge-network') return '무료 AI 음성 서버에 연결하지 못했습니다 · 인터넷 연결을 확인해 주세요';
-    if (code === 'edge-play') return '무료 AI 음성 음성을 재생하지 못했습니다 · 다시 시도해 주세요';
+    if (code === 'edge-play') return '무료 AI 음성을 재생하지 못했습니다 · 다시 시도해 주세요';
     if (/^edge-/.test(code)) return '무료 AI 음성 오류 · 잠시 후 다시 시도해 주세요';
 
     if (code === 'google-missing-key') return 'Google Cloud API 키를 먼저 입력해 주세요 (설정 → 소리 내어 읽기)';

@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.7.6 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.7.7 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.7.6';
+  var APP_VERSION = '1.7.7';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', sage: '#eef2ec', dark: '#12151b', espresso: '#1e1a16' };
@@ -115,6 +115,7 @@
   var sheetCtx = { b: 0, c: 0, v: 0 };   // v1.5.6: 절 시트가 열린 장·절 — 듣기 자동 넘김으로 장이 바뀌어도 시트 내용·메모를 보존
   var overlayBackGuard = false;            // v1.6.9: 오버레이 기록 항목을 직접 되돌릴 때 생기는 popstate 한 번 무시
   var overlayGuardPushed = false;          // v1.6.9: 최초 진입(앱 기록 항목 1개)에서 오버레이를 위해 쌓은 kbOverlay 항목 사용 중
+  var overlayClosingFromPopstate = false;  // v1.7.7: popstate(뒤로 가기)로 오버레이를 닫는 중 — releaseOverlayHistory 가 history.back() 을 또 부르지 않게 한다
   var appHistoryDepth = 0;                 // v1.6.9: 현재 장 뒤에 남아 있는 앱 장 이동 기록 항목 수 (최초 진입 0)
   var readerDirty = false;               // v1.5.6: 읽기 화면 밖에서 번역본이 바뀌면 true → 읽기 화면 복귀 시 다시 그림
 
@@ -125,9 +126,10 @@
 
   var searchState = { q: '', testament: 'ALL', book: 0, results: [], total: 0 };
   var ttsPos = null;              // { b, c } — 지금 읽고 있는 장
-  var autoScroll = { active: false, paused: false, raf: 0, lastTs: 0, pos: 0,
+  var autoScroll = { active: false, paused: false, overlayPaused: false, raf: 0, lastTs: 0, pos: 0,
                      waiting: false, waitKind: '', waitTimer: 0, waitTick: 0, waitEnd: 0, waitRemain: 0, waitNext: null };
                      // waitKind: 'bottom' = v1.5.1 장 끝 10초 대기 · 'start' = v1.5.2 새 장 시작 10초 대기
+                     // v1.7.7: overlayPaused = 오버레이(절 시트·설정·번역본·글꼴)가 열려 있는 동안의 일시정지 (사용자의 수동 paused 와 구분)
 
   // ══════════════════════════════════════════════════════════════════
   // 유틸
@@ -171,9 +173,21 @@
     var d = new Date(ts);
     return d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate());
   }
-  function saveSettings() { Store.save(Store.KEYS.settings, settings); }
-  function saveMarks() { Store.save(Store.KEYS.marks, marksMap); }
-  function saveCustomMeta() { Store.save(Store.KEYS.customMeta, customMeta); }
+  // v1.7.7: 저장 실패 안내 — store.js 의 save()/rawSet() 이 false(저장 공간 초과 QuotaExceededError 등)를 돌려주면
+  //   "저장 공간이 부족해 저장하지 못했습니다" 토스트로 분명히 알리고, 같은 동작의 성공 토스트("저장했습니다" 등)는 띄우지 않는다.
+  var SAVE_FAIL_MSG = '저장 공간이 부족해 저장하지 못했습니다';
+  function notifySaveFailed() {
+    var t = $('toast');
+    // 잇달아 실패해도 같은 안내가 깜빡이지 않게 이미 떠 있는 실패 안내는 그대로 둔다
+    if (t && !t.hidden && t.textContent === SAVE_FAIL_MSG) return;
+    toast(SAVE_FAIL_MSG, 3400);
+  }
+  function saveOk(ok) { if (!ok) notifySaveFailed(); return !!ok; }
+  // v1.7.7: 읽음 횟수처럼 store.js 내부에서 저장하는 함수(BStore.incrementRead 등)의 마지막 저장 성공 여부
+  function lastStoreSaveOk() { return (typeof Store.lastSaveOk === 'function') ? !!Store.lastSaveOk() : true; }
+  function saveSettings() { return saveOk(Store.save(Store.KEYS.settings, settings)); }
+  function saveMarks() { return saveOk(Store.save(Store.KEYS.marks, marksMap)); }
+  function saveCustomMeta() { return saveOk(Store.save(Store.KEYS.customMeta, customMeta)); }
 
   function loadSettings() {
     var s = Store.load(Store.KEYS.settings, {}) || {};
@@ -547,9 +561,9 @@
     if (!FONT_BY_ID[id]) return;
     var changed = settings.fontFamily !== id;
     settings.fontFamily = id;
-    saveSettings();
+    var saved = saveSettings();
     applyFontFamily();
-    if (changed) toast('본문 글꼴: ' + FONT_BY_ID[id].name);
+    if (changed && saved) toast('본문 글꼴: ' + FONT_BY_ID[id].name);
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -802,12 +816,14 @@
     if (before === 0) {
       var n = Store.incrementRead(b, c);
       refreshAfterReadChange();
+      if (!lastStoreSaveOk()) { notifySaveFailed(); return; }   // v1.7.7: 저장 실패 — 성공 안내는 띄우지 않는다
       toast('「' + bookName(b) + ' ' + c + '장」 읽음 (' + n + '회)');
       return;
     }
     if (before === 1) {
       Store.decrementRead(b, c);
       refreshAfterReadChange();
+      if (!lastStoreSaveOk()) { notifySaveFailed(); return; }   // v1.7.7
       toast('「' + bookName(b) + ' ' + c + '장」 읽음 표시를 해제했습니다');
       return;
     }
@@ -819,6 +835,7 @@
     var b = current.b, c = current.c;
     var n = Store.incrementRead(b, c);
     refreshAfterReadChange();
+    if (!lastStoreSaveOk()) { notifySaveFailed(); return; }   // v1.7.7
     toast('「' + bookName(b) + ' ' + c + '장」 읽음 (' + n + '회)');
   }
 
@@ -829,6 +846,7 @@
     if (before <= 0) return;
     var n = Store.decrementRead(b, c);
     refreshAfterReadChange();
+    if (!lastStoreSaveOk()) { notifySaveFailed(); return; }   // v1.7.7
     toast(n > 0 ? ('「' + bookName(b) + ' ' + c + '장」 읽음 (' + n + '회)') : ('「' + bookName(b) + ' ' + c + '장」 읽음 표시를 해제했습니다'));
   }
 
@@ -841,14 +859,16 @@
     if (value) m[field] = value; else delete m[field];
     if (Object.keys(m).length === 0) delete marksMap[k];
     else { m.t = Date.now(); marksMap[k] = m; }
-    saveMarks();
+    var saved = saveMarks();   // v1.7.7: 실패하면 saveMarks → saveOk 가 안내한다
     refreshVerseEl(b, c, v);
+    return saved;
   }
   function removeWholeMark(b, c, v) {
     delete marksMap[vkey(b, c, v)];
-    saveMarks();
+    var saved = saveMarks();
     refreshVerseEl(b, c, v);
     memoDraftClear(b, c, v);   // v1.6.7: 표시를 지우면 임시 초안도 함께 지운다
+    return saved;
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -931,6 +951,7 @@
     sheetNoteDirty = restored;
     updateSheetUI();
     $('verse-sheet').hidden = false;
+    overlayMarkOpen('verse-sheet');   // v1.7.7: 연 순서 스택
     immersiveOverlayOpened();   // v1.7.1: 오버레이가 열리면 하단 메뉴를 보이고 재숨김 타이머를 취소한다
     pushOverlayHistory();
   }
@@ -959,7 +980,13 @@
       $('vs-note-status').textContent = '';
       return;
     }
-    setMarkField(b, c, v, 'note', val);
+    var saved = setMarkField(b, c, v, 'note', val);
+    if (!saved) {
+      // v1.7.7: 저장 실패 — 입력한 메모를 잃지 않게 초안을 그대로 두고, '저장됨' 표시·성공 토스트는 띄우지 않는다 (실패 토스트는 saveMarks 가 이미 띄움)
+      sheetNoteDirty = true;
+      $('vs-note-status').textContent = '저장하지 못했습니다';
+      return;
+    }
     sheetNoteDirty = false;
     memoDraftClear(b, c, v);     // v1.6.7: 저장(또는 메모 지우기)이 끝나면 초안을 지운다
     $('vs-note-status').textContent = val ? '저장됨' : '메모 삭제됨';
@@ -972,6 +999,7 @@
     // v1.5.6: 시트를 닫을 때 저장하지 않은 메모는 버리지 않고 조용히 저장한다 (아래 skipSave 는 호환용으로만 남김)
     if (sheetNoteDirty) commitSheetNote(true);
     ov.hidden = true;
+    overlayMarkClosed('verse-sheet');   // v1.7.7
     var all = document.querySelectorAll('.verse.selected');
     for (var i = 0; i < all.length; i++) all[i].classList.remove('selected');
     selectedVerse = 0;
@@ -1647,22 +1675,24 @@
         var total = stats && stats.total ? stats.total : 0;
         var playedN = stats && stats.played != null ? stats.played : total;
         var counted = stats ? !!stats.counted : true;
-        var newCount = 0, readNote = '';
+        var newCount = 0, readNote = '', readSaved = true;
         if (counted) {
           newCount = Store.incrementRead(from.b, from.c);
+          readSaved = lastStoreSaveOk();   // v1.7.7: 저장 공간 부족 등으로 저장하지 못했으면 성공 안내 대신 실패 안내를 띄운다
           // v1.6.1: 100% 를 채워 읽음 +1 이 완료되면 그 장의 누적 재생 기록을 비운다 (다음 회독은 0%부터 새로 샌다)
           if (Store.ttsPlayedClear) Store.ttsPlayedClear(from.b, from.c);
           readNote = '「' + bookName(from.b) + ' ' + from.c + '장」 읽음 (' + newCount + '회)';
         } else {
           readNote = '「' + bookName(from.b) + ' ' + from.c + '장」 ' + playedN + '/' + total + '절만 들어 읽음 횟수는 올리지 않았습니다';
         }
+        if (!readSaved) readNote = '';
         if (!settings.ttsAutoNext) {
           // 한 장을 끝까지 다 들었으면 이어 듣기 위치를 지운다 (다음엔 1절부터) — v1.3.1
           clearTtsResumeFor(from.b, from.c);
           ttsPos = null;
           updateTtsBar();
           refreshAfterReadChange();   // 읽음 횟수·진도 즉시 갱신
-          toast(counted ? ('이 장을 다 읽었습니다 · ' + readNote) : readNote, counted ? 2600 : 3600);
+          toast(!readSaved ? SAVE_FAIL_MSG : (counted ? ('이 장을 다 읽었습니다 · ' + readNote) : readNote), (counted && readSaved) ? 2600 : 3600);
           return;
         }
         var next = adjacent(from.b, from.c, 1);
@@ -1673,7 +1703,7 @@
           ttsPos = null;
           updateTtsBar();
           refreshAfterReadChange();
-          toast(counted ? ('마지막 장까지 다 읽었습니다 · ' + readNote) : readNote, 2600);
+          toast(!readSaved ? SAVE_FAIL_MSG : (counted ? ('마지막 장까지 다 읽었습니다 · ' + readNote) : readNote), 2600);
           return;
         }
         // v1.5.6: 검색·목차·통독표·보관함을 보고 있으면 화면을 빼앗지 않고 듣기(내부 장·진행 막대·미니 플레이어)만 다음 장으로 넘긴다
@@ -1689,9 +1719,9 @@
           // 자동 넘김으로 다음 장 1절이 시작되면 이어 듣기 위치도 새 장 1절로 갱신된다
           if (Store.setTtsResume) Store.setTtsResume({ book: next.b, chapter: next.c, verse: 1, ts: Date.now() });
           startTtsForChapter(0, { keepSessionFallback: true });
-          toast(readNote + ' · ' + bookName(next.b) + ' ' + next.c + '장으로 넘어갑니다', 2600);
+          toast(!readSaved ? SAVE_FAIL_MSG : (readNote + ' · ' + bookName(next.b) + ' ' + next.c + '장으로 넘어갑니다'), 2600);
         }
-        else { ttsPos = null; updateTtsBar(); toast(readNote, 2600); }
+        else { ttsPos = null; updateTtsBar(); toast(!readSaved ? SAVE_FAIL_MSG : readNote, 2600); }
       }
     });
   }
@@ -1728,24 +1758,70 @@
     } catch (e) {}
   }
   var asWakeLock = null;
+  var asWakeSeq = 0;   // v1.7.7: WakeLock 요청 세대 — 정지·일시정지 뒤 늦게 도착한 lock 을 then 안에서 해제하기 위한 토큰
+  function asWakeShouldHold() {
+    return !!(autoScroll.active && !autoScroll.paused && !autoScroll.overlayPaused && document.visibilityState !== 'hidden');
+  }
   function asWakeRequest() {
     try {
-      if (!autoScroll.active || autoScroll.paused) return;
+      if (!autoScroll.active || autoScroll.paused || autoScroll.overlayPaused) return;
       asNativeKeepScreen(true);   // v1.7.5: 네이티브 화면 켜짐 유지(자동 스크롤 진행 중일 때만)
       if (asWakeLock) return;
       if (!(navigator.wakeLock && typeof navigator.wakeLock.request === 'function')) return;
+      var seq = asWakeSeq;
       navigator.wakeLock.request('screen').then(function (lock) {
-        if (!autoScroll.active || autoScroll.paused) { try { if (lock && lock.release) lock.release(); } catch (e) {} return; }
+        // v1.7.7: 요청이 끝나기 전에 정지·일시정지·오버레이·화면 숨김이 되었으면 즉시 해제하고 asWakeLock 에 저장하지 않는다
+        if (!asWakeShouldHold() || seq !== asWakeSeq || asWakeLock) { try { if (lock && lock.release) lock.release(); } catch (e) {} return; }
         asWakeLock = lock;
         try { lock.addEventListener('release', function () { if (asWakeLock === lock) asWakeLock = null; }); } catch (e) {}
       }).catch(function () { /* 배터리 절약 모드 등에서는 거부될 수 있음 */ });
     } catch (e) {}
   }
   function asWakeRelease() {
+    asWakeSeq++;   // v1.7.7: 진행 중인 요청이 늦게 도착해도 then 안에서 해제되게 한다
     asNativeKeepScreen(false);   // v1.7.5: 네이티브 화면 켜짐 유지 해제
     var lock = asWakeLock;
     asWakeLock = null;
     try { if (lock && typeof lock.release === 'function') lock.release(); } catch (e) {}
+  }
+
+  // v1.7.7: 오버레이(절 시트·설정·번역본·글꼴)가 열려 있는 동안 자동 스크롤을 일시정지한다.
+  //   사용자가 직접 누른 일시정지(autoScroll.paused)와 구분되는 overlayPaused 를 쓴다 — 오버레이가 모두 닫히면
+  //   사용자가 수동 일시정지하지 않은 경우에만 이어 간다 (장 끝·새 장 시작 대기 카운트다운도 멈춰 둔다).
+  function autoScrollOverlayHold() {
+    if (!autoScroll.active || autoScroll.overlayPaused) return;
+    autoScroll.overlayPaused = true;
+    cancelAnimationFrame(autoScroll.raf);
+    autoScroll.raf = 0;
+    autoScroll.lastTs = 0;
+    if (autoScroll.waiting && !autoScroll.paused) autoScrollHoldWait();   // 수동 일시정지 중이면 이미 대기 시각을 멈춰 둔 상태 그대로 둔다
+    asWakeRelease();
+    updateAutoScrollUI();
+  }
+  function autoScrollOverlayResume() {
+    if (!autoScroll.overlayPaused) return;
+    autoScroll.overlayPaused = false;
+    if (!autoScroll.active) { updateAutoScrollUI(); return; }
+    // 사용자가 직접 일시정지해 둔 상태라면 닫아도 임의로 다시 시작하지 않는다
+    if (autoScroll.paused || anyOverlayOpen()) { updateAutoScrollUI(); return; }
+    var box = $('reader-scroll');
+    autoScroll.pos = box ? box.scrollTop : 0;
+    autoScroll.lastTs = 0;
+    cancelAnimationFrame(autoScroll.raf);
+    autoScroll.raf = 0;
+    if (autoScroll.waiting) {
+      autoScrollResumeWait();
+      if (!autoScroll.waiting) autoScroll.raf = requestAnimationFrame(autoScrollTick);
+    } else {
+      autoScroll.raf = requestAnimationFrame(autoScrollTick);
+    }
+    asWakeRequest();
+    updateAutoScrollUI();
+  }
+  function autoScrollOverlaySync() {
+    if (!autoScroll.active) return;
+    if (anyOverlayOpen()) autoScrollOverlayHold();
+    else autoScrollOverlayResume();
   }
 
   function autoScrollMax(box) { return Math.max(0, box.scrollHeight - box.clientHeight); }
@@ -1804,7 +1880,7 @@
   }
 
   function autoScrollTick(ts) {
-    if (!autoScroll.active || autoScroll.paused || autoScroll.waiting) return;
+    if (!autoScroll.active || autoScroll.paused || autoScroll.overlayPaused || autoScroll.waiting || anyOverlayOpen()) return;
     var box = $('reader-scroll');
     if (!box) { stopAutoScroll(); return; }
     if (!autoScroll.lastTs) autoScroll.lastTs = ts;
@@ -1853,14 +1929,14 @@
     if (!autoScroll.waitTick) {
       autoScroll.waitTick = setInterval(function () {
         if (!autoScroll.active || !autoScroll.waiting) { autoScrollClearWait(); return; }
-        if (!autoScroll.paused) updateAutoScrollUI();
+        if (!autoScroll.paused && !autoScroll.overlayPaused) updateAutoScrollUI();
       }, 250);
     }
   }
 
   // v1.5.1: 장 끝 도달 → 10초 대기(카운트다운) 후 다음 장으로
   function autoScrollBeginWait(next) {
-    if (!autoScroll.active || autoScroll.paused) return;
+    if (!autoScroll.active || autoScroll.paused || autoScroll.overlayPaused) return;
     cancelAnimationFrame(autoScroll.raf);
     autoScroll.raf = 0;
     autoScroll.lastTs = 0;
@@ -1896,7 +1972,7 @@
   // 새 장 시작 대기 만료 → 맨 위에서 자동 스크롤 시작
   function autoScrollFinishStartWait() {
     autoScrollClearWait();
-    if (!autoScroll.active || autoScroll.paused) return;   // 대기 중 정지·일시정지되면 시작하지 않는다
+    if (!autoScroll.active || autoScroll.paused || autoScroll.overlayPaused || anyOverlayOpen()) return;   // 대기 중 정지·일시정지·오버레이 열림이면 시작하지 않는다
     var box = $('reader-scroll');
     if (!box) { stopAutoScroll(); return; }
     autoScroll.pos = box.scrollTop;
@@ -1931,6 +2007,14 @@
   }
 
   function autoScrollAdvanceAfterWait() {
+    // v1.7.7: 오버레이가 열려 있으면 장을 넘기지 않고 대기 상태를 유지한다 (닫히면 남은 대기부터 이어 센다)
+    if (anyOverlayOpen()) {
+      if (autoScroll.active) {
+        if (!autoScroll.overlayPaused) autoScrollOverlaySync();
+        if (autoScroll.waiting && !autoScroll.paused) autoScrollHoldWait();
+      }
+      return;
+    }
     autoScrollClearWait();
     if (!autoScroll.active || autoScroll.paused) return;   // 대기 중 정지·일시정지되면 넘어가지 않는다
     var next = autoScrollNextChapter();
@@ -1972,11 +2056,13 @@
     if (!box) return;
     autoScroll.active = true;
     autoScroll.paused = false;
+    autoScroll.overlayPaused = false;
     autoScrollClearWait();
     // 픽셀 단위 자동 스크롤이 브라우저의 부드러운 스크롤 애니메이션과 겹치지 않게 한다
     try { box.style.scrollBehavior = 'auto'; } catch (e) {}
     autoScroll.pos = box.scrollTop;
     autoScroll.lastTs = 0;
+    if (anyOverlayOpen()) { autoScrollOverlayHold(); return; }   // v1.7.7: 오버레이 뒤에서는 시작하지 않는다
     updateAutoScrollUI();
     asWakeRequest();   // v1.6.7: 자동 스크롤 중 화면 꺼짐 방지
     cancelAnimationFrame(autoScroll.raf);
@@ -1994,7 +2080,10 @@
     if (next) {
       asWakeRelease();   // v1.6.7: 일시정지하면 자동 스크롤의 WakeLock 해제 (TTS 의 WakeLock 과 별개)
       // 일시정지: 장 끝 대기 중이면 남은 시간을 멈춰 둔다
-      if (autoScroll.waiting) autoScrollHoldWait();
+      if (autoScroll.waiting && !autoScroll.overlayPaused) autoScrollHoldWait();
+    } else if (autoScroll.overlayPaused || anyOverlayOpen()) {
+      // v1.7.7: 오버레이가 열려 있으면 수동 일시정지를 풀어도 오버레이 뒤에서 스크롤을 시작하지 않는다
+      if (!autoScroll.overlayPaused) { autoScroll.overlayPaused = true; if (autoScroll.waiting) autoScrollHoldWait(); }
     } else {
       asWakeRequest();   // v1.6.7: 다시 시작하면 WakeLock 재요청
       var box = $('reader-scroll');
@@ -2018,6 +2107,7 @@
   function stopAutoScroll() {
     autoScroll.active = false;
     autoScroll.paused = false;
+    autoScroll.overlayPaused = false;
     asWakeRelease();   // v1.6.7: 자동 스크롤 정지 → 이 자동 스크롤의 WakeLock 해제
     autoScrollClearWait();
     if (autoScroll.raf) cancelAnimationFrame(autoScroll.raf);
@@ -2039,9 +2129,9 @@
     var v = AS_SPEEDS[i];
     if (v === settings.autoScrollSpeed) return;
     settings.autoScrollSpeed = v;
-    saveSettings();
+    var saved = saveSettings();
     updateAutoScrollUI();
-    toast('자동 스크롤 속도 ' + asSpeedLabel(v));
+    if (saved) toast('자동 스크롤 속도 ' + asSpeedLabel(v));
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -2062,7 +2152,7 @@
   function immersiveRunning() {
     if (activeView !== 'reader') return false;
     if (TTS.isPlaying() && !TTS.isPaused()) return true;
-    if (autoScroll.active && !autoScroll.paused) return true;
+    if (autoScroll.active && !autoScroll.paused && !autoScroll.overlayPaused) return true;
     return false;
   }
   function immersiveIsHidden() {
@@ -2310,7 +2400,7 @@
     });
     return out;
   }
-  function savePlanChecks() { Store.save(PLAN_CHECKS_KEY, planChecks); }
+  function savePlanChecks() { return saveOk(Store.save(PLAN_CHECKS_KEY, planChecks)); }
   function planCheckBucket() { return planMode() === 'readingjesus' ? 'rj' : 'plan'; }
   function activePlanResetAt() {
     var v = planMode() === 'readingjesus' ? settings.rjResetAt : settings.planResetAt;
@@ -2589,12 +2679,12 @@
     if (planMode() === mode) { renderPlan(); return; }
     settings.planMode = mode;
     if (mode === 'readingjesus') ensureRjStart();
-    saveSettings();
+    var saved = saveSettings();
     renderPlan();
     if (activeView === 'plan') updateAppbar();
     var v = $('view-plan');
     if (v) v.scrollTop = 0;
-    toast(mode === 'readingjesus'
+    if (saved) toast(mode === 'readingjesus'
       ? '리딩지져스 45주 통독표로 전환했습니다 (주 6일 · 일요일 휴식)'
       : '365일 통독표로 전환했습니다');
   }
@@ -2612,10 +2702,11 @@
         items.forEach(function (it) {
           if (isPlanDone(it.b, it.c)) bucketOff[it.b + ':' + it.c] = { v: false, t: tsOff };
         });
-        savePlanChecks();
+        var offPlanSaved = savePlanChecks();
         renderPlan();
         updateGlobalProgress();
         if (activeView === 'reader') updateFooter();
+        if (!offPlanSaved) return;   // v1.7.7: 저장 실패 — 성공 안내는 띄우지 않는다 (savePlanChecks 가 이미 실패 토스트를 띄움)
         toast(lbl + ' 읽음 표시를 해제했습니다 (읽은 횟수는 그대로)');
         return;
       }
@@ -2630,8 +2721,9 @@
           '읽음 표시를 해제하면 이 날의 장마다 읽은 횟수를 1회씩 줄입니다 (누적 횟수는 지우지 않습니다).\n계속할까요?');
         if (!ok) return;
       }
+      var offSaved = true;
       items.forEach(function (it) {
-        if (Store.getChapterReadCount(it.b, it.c) > 0) Store.decrementRead(it.b, it.c);
+        if (Store.getChapterReadCount(it.b, it.c) > 0) { Store.decrementRead(it.b, it.c); if (!lastStoreSaveOk()) offSaved = false; }
       });
       renderPlan();
       updateGlobalProgress();
@@ -2639,6 +2731,7 @@
       var stillRead = dayAllRead(d);
       var remain = 0;
       items.forEach(function (it) { if (Store.getChapterReadCount(it.b, it.c) > 0) remain++; });
+      if (!offSaved) { notifySaveFailed(); return; }   // v1.7.7
       toast(stillRead
         ? (lbl + ' 읽음 횟수를 1회씩 줄였습니다 (누적 기록이 남아 계속 읽음 상태)')
         : (remain > 0
@@ -2648,16 +2741,18 @@
     }
     var bucketOn = resetAt ? planChecks[planCheckBucket()] : null;
     var tsOn = Date.now();
+    var onSaved = true;
     items.forEach(function (it) {
       if (isPlanDone(it.b, it.c)) return;
-      if (Store.getChapterReadCount(it.b, it.c) === 0) Store.incrementRead(it.b, it.c);
+      if (Store.getChapterReadCount(it.b, it.c) === 0) { Store.incrementRead(it.b, it.c); if (!lastStoreSaveOk()) onSaved = false; }
       // v1.6.7: 다시 시작 전에 읽은 기록이 있는 장 — 횟수는 늘리지 않고 이번 계획의 완료 표시만 한다
       else if (bucketOn) bucketOn[it.b + ':' + it.c] = { v: true, t: tsOn };
     });
-    if (bucketOn) savePlanChecks();
+    if (bucketOn && !savePlanChecks()) onSaved = false;
     renderPlan();
     updateGlobalProgress();
     if (activeView === 'reader') updateFooter();
+    if (!onSaved) { notifySaveFailed(); return; }   // v1.7.7
     toast(lbl + '(' + items.length + '장)를 읽음으로 표시했습니다');
   }
 
@@ -2839,9 +2934,9 @@
           ? '「' + ref + '」의 표시와 메모를 삭제할까요?'
           : '「' + ref + '」 표시를 삭제할까요?';
         if (!window.confirm(ask)) return;
-        removeWholeMark(en.b, en.c, en.v);
+        var removed = removeWholeMark(en.b, en.c, en.v);
         renderMarks();
-        toast(ref + ' 표시를 삭제했습니다');
+        if (removed) toast(ref + ' 표시를 삭제했습니다');   // v1.7.7: 저장 실패 시 성공 안내 생략
       });
       item.appendChild(del);
       frag.appendChild(item);
@@ -2879,9 +2974,9 @@
     if (TTS.clearPrefetch) TTS.clearPrefetch();   // v1.5.6: 번역본이 바뀌면 옛 번역본의 선요청(prefetch)을 버린다
     if (mode === 'krv') {
       settings.translation = 'krv';
-      saveSettings();
+      var savedKrv = saveSettings();
       applyTranslationChange();
-      toast('개역한글로 바꿨습니다');
+      if (savedKrv) toast('개역한글로 바꿨습니다');
       return Promise.resolve();
     }
     var id = customId || settings.activeCustomId;
@@ -2889,9 +2984,9 @@
     return loadCustom(id).then(function () {
       settings.translation = 'custom';
       settings.activeCustomId = id;
-      saveSettings();
+      var savedCustom = saveSettings();
       applyTranslationChange();
-      toast('「' + activeTranslationName() + '」으로 바꿨습니다');
+      if (savedCustom) toast('「' + activeTranslationName() + '」으로 바꿨습니다');
     }).catch(function (err) {
       toast('번역본을 불러오지 못했습니다: ' + err.message);
     });
@@ -2924,10 +3019,11 @@
       list.appendChild(it);
     });
     $('trans-modal').hidden = false;
+    overlayMarkOpen('trans-modal');   // v1.7.7: 연 순서 스택
     immersiveOverlayOpened();
     pushOverlayHistory();
   }
-  function closeTransModal() { $('trans-modal').hidden = true; releaseOverlayHistory(); immersiveOverlayClosed(); }
+  function closeTransModal() { $('trans-modal').hidden = true; overlayMarkClosed('trans-modal'); releaseOverlayHistory(); immersiveOverlayClosed(); }
 
   function readFileText(file) {
     return new Promise(function (resolve, reject) {
@@ -2981,12 +3077,12 @@
       return Store.putBible(record).then(function () {
         customCache[id] = prepRecord(record);
         customMeta.push({ id: id, name: res.name, importedAt: record.importedAt, fileName: file.name, stats: res.stats });
-        saveCustomMeta();
+        var metaSaved = saveCustomMeta();
         var b = document.createElement('b'); b.textContent = '「' + res.name + '」';
         var parts = [b, ' 저장 완료 — ' + res.stats.books + '권 ' + res.stats.chapters + '장 ' + res.stats.verses + '절\n이 기기(IndexedDB)에만 저장됩니다. AI 음성(무료 AI 음성·Google Cloud AI 음성)으로 들을 때는 낭독할 절의 본문만 해당 음성 서버로 합성 요청됩니다(기기 내장 음성은 전송 없음).'];
         if (res.warnings && res.warnings.length) parts.push('\n참고: ' + res.warnings.slice(0, 3).join(' / '));
         showImportResult(parts, false);
-        toast('내 성경으로 저장했습니다 (' + res.stats.verses + '절)');
+        if (metaSaved) toast('내 성경으로 저장했습니다 (' + res.stats.verses + '절)');   // v1.7.7: 설정 저장 실패 시 성공 안내 생략
         renderCustomList();
         return setTranslation('custom', id);
       });
@@ -3034,16 +3130,16 @@
         Store.deleteBible(m.id).catch(function () {});
         delete customCache[m.id];
         customMeta = customMeta.filter(function (x) { return x.id !== m.id; });
-        saveCustomMeta();
+        var metaDelSaved = saveCustomMeta();
         if (settings.activeCustomId === m.id) {
           settings.activeCustomId = null;
           settings.translation = 'krv';
-          saveSettings();
+          if (!saveSettings()) metaDelSaved = false;
           applyTranslationChange();
         } else {
           renderCustomList();
         }
-        toast('「' + m.name + '」을(를) 삭제했습니다');
+        if (metaDelSaved) toast('「' + m.name + '」을(를) 삭제했습니다');   // v1.7.7: 저장 실패 시 성공 안내 생략
       });
       item.appendChild(del);
       box.appendChild(item);
@@ -3158,12 +3254,12 @@
 
   function selectVoice(uri) {
     settings.ttsVoice = uri ? String(uri) : '';
-    saveSettings();
+    var saved = saveSettings();
     TTS.setVoice(settings.ttsVoice);
     refreshVoiceSelect();
     var list = TTS.getVoices();
     var cur = list.filter(function (v) { return (v.voiceURI || v.name) === settings.ttsVoice; })[0];
-    toast(cur ? '음성을 선택했습니다: ' + cur.name : '음성을 자동 선택으로 되돌렸습니다');
+    if (saved) toast(cur ? '음성을 선택했습니다: ' + cur.name : '음성을 자동 선택으로 되돌렸습니다');
   }
 
   function previewVoice() {
@@ -3295,23 +3391,23 @@
     if (eng !== 'device' && eng !== 'edge' && eng !== 'google') return;
     if (settings.ttsEngine === eng) { applyEngineUI(); return; }
     settings.ttsEngine = eng;
-    saveSettings();
+    var saved = saveSettings();
     if (TTS.isPlaying() || TTS.isPaused()) stopTts();
     TTS.setEngine(eng);
     applyEngineUI();
     var msg = eng === 'google' ? 'Google Cloud AI 음성으로 바꿨습니다'
       : (eng === 'edge' ? '무료 AI 음성으로 바꿨습니다 (카드·API 키 불필요)' : '기기 내장 음성으로 바꿨습니다');
-    toast(msg);
+    if (saved) toast(msg);
   }
 
   function setGoogleVoice(name) {
     if (!isValidGoogleVoice(name)) return;
     settings.ttsGoogleVoice = name;
-    saveSettings();
+    var saved = saveSettings();
     TTS.setGoogleVoice(name);
     refreshGoogleVoiceSelect();
     var cur = (TTS.GOOGLE_VOICES || []).filter(function (v) { return v.name === name; })[0];
-    toast('AI 목소리를 선택했습니다: ' + (cur ? cur.name : name));
+    if (saved) toast('AI 목소리를 선택했습니다: ' + (cur ? cur.name : name));
   }
 
   function setGoogleApiKey(val) {
@@ -3359,11 +3455,11 @@
   function setEdgeVoice(name) {
     if (!isValidEdgeVoice(name)) return;
     settings.ttsEdgeVoice = name;
-    saveSettings();
+    var saved = saveSettings();
     TTS.setEdgeVoice(name);
     refreshEdgeVoiceSelect();
     var cur = (TTS.EDGE_VOICES || []).filter(function (v) { return v.name === name; })[0];
-    toast('AI 목소리를 선택했습니다: ' + (cur ? cur.label : name));
+    if (saved) toast('AI 목소리를 선택했습니다: ' + (cur ? cur.label : name));
   }
 
   function previewEdgeVoice() {
@@ -3425,23 +3521,25 @@
     renderCustomList();
     $('st-import-result').hidden = true;
     $('settings-modal').hidden = false;
+    overlayMarkOpen('settings-modal');   // v1.7.7: 연 순서 스택
     immersiveOverlayOpened();
     var sheet = $('settings-modal').querySelector('.sheet');
     if (sheet) sheet.scrollTop = 0;
     pushOverlayHistory();
   }
-  function closeSettings() { $('settings-modal').hidden = true; releaseOverlayHistory(); immersiveOverlayClosed(); }
+  function closeSettings() { $('settings-modal').hidden = true; overlayMarkClosed('settings-modal'); releaseOverlayHistory(); immersiveOverlayClosed(); }
 
   // 읽기 화면 아래 「글꼴」 빠른 선택 시트 (v1.5.0)
   function openFontSheet() {
     syncFontUI();
     $('font-modal').hidden = false;
+    overlayMarkOpen('font-modal');   // v1.7.7: 연 순서 스택
     immersiveOverlayOpened();
     var sheet = $('font-modal').querySelector('.sheet');
     if (sheet) sheet.scrollTop = 0;
     pushOverlayHistory();
   }
-  function closeFontSheet() { $('font-modal').hidden = true; releaseOverlayHistory(); immersiveOverlayClosed(); }
+  function closeFontSheet() { $('font-modal').hidden = true; overlayMarkClosed('font-modal'); releaseOverlayHistory(); immersiveOverlayClosed(); }
 
   // v1.6.9: 오버레이를 열 때 같은 주소의 히스토리 항목(kbOverlay)을 하나 쌓는다 —
   //   앱을 처음 열어 히스토리가 한 항목뿐이어도 Android 뒤로 가기가 앱을 벗어나지 않고 오버레이를 닫는다.
@@ -3454,6 +3552,7 @@
     return false;
   }
   function pushOverlayHistory() {
+    autoScrollOverlaySync();   // v1.7.7: 오버레이가 열리면 자동 스크롤을 일시정지한다
     try {
       if (!window.history || !history.pushState) return;
       if (history.state && history.state.kbOverlay) return;
@@ -3464,9 +3563,12 @@
     } catch (e) {}
   }
   function releaseOverlayHistory() {
+    autoScrollOverlaySync();   // v1.7.7: 모든 오버레이가 닫히면 자동 스크롤을 이어 간다(수동 일시정지 중이면 재개 안 함)
     if (anyOverlayOpen()) return;
     if (!overlayGuardPushed) return;
     overlayGuardPushed = false;
+    // v1.7.7: popstate(뒤로 가기)로 오버레이를 닫는 중에는 그 뒤로 가기가 이미 기록 항목을 되돌렸으므로 history.back() 을 또 부르지 않는다
+    if (overlayClosingFromPopstate) return;
     try {
       if (!window.history || !history.back || !history.state || !history.state.kbOverlay) return;
       overlayBackGuard = true;
@@ -3474,17 +3576,36 @@
     } catch (e) { overlayBackGuard = false; }
   }
 
+  // v1.7.7: 연 순서 스택 — 가장 나중에 연 오버레이부터 뒤로 가기로 닫는다 (설정 → 글꼴 두 겹이면 뒤로 가기 한 번에 글꼴이 먼저 닫힌다)
+  var overlayOpenStack = [];
+  function overlayMarkOpen(id) {
+    var i = overlayOpenStack.indexOf(id);
+    if (i >= 0) overlayOpenStack.splice(i, 1);
+    overlayOpenStack.push(id);
+  }
+  function overlayMarkClosed(id) {
+    var i = overlayOpenStack.indexOf(id);
+    if (i >= 0) overlayOpenStack.splice(i, 1);
+  }
+  function closeOverlayById(id) {
+    if (id === 'settings-modal') { if (!$('settings-modal').hidden) { closeSettings(); return true; } }
+    else if (id === 'trans-modal') { if (!$('trans-modal').hidden) { closeTransModal(); return true; } }
+    else if (id === 'font-modal') { if (!$('font-modal').hidden) { closeFontSheet(); return true; } }
+    else if (id === 'verse-sheet') { if (!$('verse-sheet').hidden) { closeVerseSheet(false); return true; } }
+    return false;
+  }
+
   // v1.6.7: Android 뒤로 가기(popstate) — 열려 있는 시트·모달이 있으면 장을 바꾸지 않고 그것만 닫는다.
   //   가장 위(나중에 열린) 오버레이부터 닫는다. 열린 오버레이가 없을 때는 기존처럼 장을 이동한다.
   function closeTopOverlay() {
-    var s = $('settings-modal');
-    if (s && !s.hidden) { closeSettings(); return true; }
-    var t = $('trans-modal');
-    if (t && !t.hidden) { closeTransModal(); return true; }
-    var f = $('font-modal');
-    if (f && !f.hidden) { closeFontSheet(); return true; }
-    var vs = $('verse-sheet');
-    if (vs && !vs.hidden) { closeVerseSheet(false); return true; }
+    for (var i = overlayOpenStack.length - 1; i >= 0; i--) {
+      if (closeOverlayById(overlayOpenStack[i])) return true;
+    }
+    // 스택이 비었는데도 열려 있는 오버레이가 있으면 기존 우선순위로 닫는다 (안전망)
+    var order = ['settings-modal', 'trans-modal', 'font-modal', 'verse-sheet'];
+    for (var j = 0; j < order.length; j++) {
+      if (closeOverlayById(order[j])) return true;
+    }
     return false;
   }
 
@@ -3627,6 +3748,7 @@
         mergedRead[k] = { count: cnt, years: years, last: Math.max(cur.last || 0, ent.last || 0), days: days };
       });
       Store.setReadMap(mergedRead);
+      var readBackupSaved = lastStoreSaveOk();   // v1.7.7: 읽음 기록 저장 성공 여부
       Object.keys(inMarks).forEach(function (k) {
         if (!/^\d{1,2}:\d{1,3}:\d{1,3}$/.test(k)) return;
         var p = k.split(':'), b = +p[0], c = +p[1], v = +p[2];
@@ -3702,7 +3824,10 @@
           });
         });
       }
-      saveSettings(); saveMarks(); savePlanChecks();
+      var backupSaved = readBackupSaved;
+      if (!saveSettings()) backupSaved = false;
+      if (!saveMarks()) backupSaved = false;
+      if (!savePlanChecks()) backupSaved = false;
       // v1.7.2: 이어 듣기 위치(kb.ttsResume.v1) — 백업에 있으면 검증해 더 최근 위치로 합치고, 없는 예전 백업은 지금 값을 그대로 둔다
       var resumeRestored = false;
       if (Object.prototype.hasOwnProperty.call(data, 'ttsResume') && Store.restoreTtsResumeFromBackup) {
@@ -3725,7 +3850,7 @@
       else if (activeView === 'plan') renderPlan();
       else if (activeView === 'marks') renderMarks();
       refreshAfterReadChange();
-      toast('복원 완료: 읽음 ' + readN + '장 · 표시 ' + markN + '개' + (resumeRestored ? ' · 이어 듣기 위치 포함' : ''));
+      if (backupSaved) toast('복원 완료: 읽음 ' + readN + '장 · 표시 ' + markN + '개' + (resumeRestored ? ' · 이어 듣기 위치 포함' : ''));
     }).catch(function (err) {
       toast('복원하지 못했습니다: ' + (err && err.message ? err.message : err));
     });
@@ -3803,7 +3928,7 @@
         autoScrollClearWait();
         autoScroll.pos = box.scrollTop;
         autoScroll.lastTs = 0;
-        if (!autoScroll.paused) {
+        if (!autoScroll.paused && !autoScroll.overlayPaused) {
           cancelAnimationFrame(autoScroll.raf);
           autoScroll.raf = requestAnimationFrame(autoScrollTick);
         }
@@ -3815,7 +3940,7 @@
       autoScrollClearWait();
       autoScroll.pos = box.scrollTop;
       autoScroll.lastTs = 0;
-      if (!autoScroll.paused) {
+      if (!autoScroll.paused && !autoScroll.overlayPaused) {
         cancelAnimationFrame(autoScroll.raf);
         autoScroll.raf = requestAnimationFrame(autoScrollTick);
       }
@@ -3876,9 +4001,9 @@
       if (!v) return;
       var m = getMark(b, c, v) || {};
       var wasBm = !!m.bm;   // v1.5.6: setMarkField 가 같은 객체를 직접 고치므로 토글 전 값으로 안내 문구를 정한다 (넣고/빼기 문구가 뒤집혔던 문제)
-      setMarkField(b, c, v, 'bm', wasBm ? '' : true);
+      var bmSaved = setMarkField(b, c, v, 'bm', wasBm ? '' : true);
       updateSheetUI();
-      toast(wasBm ? '북마크를 해제했습니다' : '북마크에 추가했습니다');
+      if (bmSaved) toast(wasBm ? '북마크를 해제했습니다' : '북마크에 추가했습니다');   // v1.7.7: 저장 실패 시 성공 안내 생략
     });
     $('vs-listen').addEventListener('click', function () { if (sheetCtx.v) startTtsFromVerse(sheetCtx.v); });
     $('vs-copy').addEventListener('click', function () {
@@ -4002,10 +4127,10 @@
       // v1.6.7: 다시 시작 시각을 저장 — 이 시각 이후에 읽은 장만 새 계획의 완료로 체크된다 (이전 읽음 횟수 보존)
       if (isRj) { settings.rjStart = Plan.todayStr(); settings.rjResetAt = now; planChecks.rj = {}; }
       else { settings.planStart = Plan.todayStr(); settings.planResetAt = now; planChecks.plan = {}; }
-      savePlanChecks();
-      saveSettings();
+      var resetSaved = savePlanChecks();
+      if (!saveSettings()) resetSaved = false;
       renderPlan();
-      toast(isRj ? '오늘부터 리딩지져스 45주를 다시 시작했습니다 (읽음 횟수는 그대로)' : '오늘부터 1일차로 다시 시작했습니다 (읽음 횟수는 그대로)');
+      if (resetSaved) toast(isRj ? '오늘부터 리딩지져스 45주를 다시 시작했습니다 (읽음 횟수는 그대로)' : '오늘부터 1일차로 다시 시작했습니다 (읽음 횟수는 그대로)');
       scrollToPlanDay(1);
     });
 
@@ -4055,25 +4180,25 @@
     });
     $('st-tts-autoscroll').addEventListener('change', function () {
       settings.ttsAutoScroll = !!this.checked;
-      saveSettings();
-      toast(settings.ttsAutoScroll ? '듣기 중 현재 절을 따라갑니다' : '듣기 중 자동 스크롤을 껐습니다');
+      var saved = saveSettings();
+      if (saved) toast(settings.ttsAutoScroll ? '듣기 중 현재 절을 따라갑니다' : '듣기 중 자동 스크롤을 껐습니다');   // v1.7.7: 저장 실패 시 성공 안내 생략
     });
     $('st-as-next').addEventListener('change', function () {
       settings.autoScrollNext = !!this.checked;
-      saveSettings();
+      var saved = saveSettings();
       // v1.5.2: 새 장 시작 대기 중에 옵션을 끄면 대기를 풀고 이 장 맨 위에서 바로 시작한다
       if (!settings.autoScrollNext && autoScroll.active && autoScroll.waiting && autoScroll.waitKind === 'start') {
         autoScrollClearWait();
         var asBox = $('reader-scroll');
         autoScroll.pos = asBox ? asBox.scrollTop : 0;
         autoScroll.lastTs = 0;
-        if (!autoScroll.paused) {
+        if (!autoScroll.paused && !autoScroll.overlayPaused) {
           cancelAnimationFrame(autoScroll.raf);
           autoScroll.raf = requestAnimationFrame(autoScrollTick);
         }
       }
       updateAutoScrollUI();
-      toast(settings.autoScrollNext ? '자동 스크롤이 장 끝에서 10초 뒤 다음 장으로 넘어갑니다' : '자동 스크롤이 장 끝에서 멈춥니다');
+      if (saved) toast(settings.autoScrollNext ? '자동 스크롤이 장 끝에서 10초 뒤 다음 장으로 넘어갑니다' : '자동 스크롤이 장 끝에서 멈춥니다');   // v1.7.7
     });
     // 본문 글꼴 6종 (v1.5.0) — 설정 시트와 읽기 화면 빠른 글꼴 시트
     ['font-grid-settings', 'font-grid-quick'].forEach(function (gid) {
@@ -4131,7 +4256,7 @@
         return;
       }
       // v1.6.7: 화면에 돌아오면 자동 스크롤이 계속 진행 중일 때만 WakeLock 을 다시 요청한다 (TTS 는 자체적으로 요청)
-      if (autoScroll.active && !autoScroll.paused) asWakeRequest();
+      if (autoScroll.active && !autoScroll.paused && !autoScroll.overlayPaused) asWakeRequest();
     });
 
     // 번역본 시트
@@ -4156,8 +4281,17 @@
       //          방금 pop 으로 되돌아간 히스토리 항목을 지금 장으로 다시 push 해 두어 다음 뒤로 가기는 정상 동작한다.
       // v1.6.9: 최초 진입에서 kbOverlay 보호 항목을 쌓아 두었다면, 그 뒤로 가기는 오버레이만 닫고 보호 항목을 다시 쌓지 않는다
       //         (앱 기록이 하나뿐인 기준 상태로 돌아가 다음 뒤로 가기는 정상적으로 앱을 벗어난다). 여러 겹이면 남은 오버레이를 위해 다시 쌓는다.
-      if (closeTopOverlay()) {
-        var hadGuard = overlayGuardPushed;
+      // v1.7.7: closeTopOverlay() 안의 releaseOverlayHistory() 가 overlayGuardPushed 를 먼저 false 로 바꾸므로
+      //          닫기 전에 보호 항목(kbOverlay) 사용 여부를 확보해 둔다 — 뒤로 가기 한 번이 헛도는 문제 수정.
+      //          popstate 로 닫을 때는 releaseOverlayHistory() 가 history.back() 을 또 부르지 않게 overlayClosingFromPopstate 로 표시한다.
+      var hadGuard = overlayGuardPushed;
+      var closedOverlay = false;
+      if (anyOverlayOpen()) {
+        overlayClosingFromPopstate = true;
+        try { closedOverlay = closeTopOverlay(); } catch (e) { closedOverlay = false; }
+        overlayClosingFromPopstate = false;
+      }
+      if (closedOverlay) {
         overlayGuardPushed = false;
         try {
           if (window.history && history.pushState) {

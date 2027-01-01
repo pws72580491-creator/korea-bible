@@ -1,5 +1,6 @@
 /* 저장소 계층 — 설정·읽음(장별 횟수·연도별 횟수·날짜별 횟수)·표시·이어 듣기 위치(구약·신약 별도 v1.7.0)·장별 재생 절 누적·Google TTS 월간 사용량(로컬스토리지) + 내 성경 파일(IndexedDB, 기기 로컬 전용)
-   신구약 성경읽기 v1.7.2 */
+   신구약 성경읽기 v1.7.7 */
+/* v1.7.7: rawSet 실패(저장 공간 초과 등) 여부를 lastSaveOk 로 노출 · 저장 실패 시 incrementRead/decrementRead 는 메모리 상태를 저장 전으로 되돌림 */
 (function (root) {
   'use strict';
 
@@ -30,8 +31,16 @@
   function rawGet(key) {
     try { return ls ? ls.getItem(key) : (mem[key] != null ? mem[key] : null); } catch (e) { return null; }
   }
+  var lastSaveOk = true;   // v1.7.7: 마지막 rawSet 시도 성공 여부 — 저장 공간 초과 등으로 실패하면 호출부가 BStore.lastSaveOk() 로 확인해 안내한다
   function rawSet(key, value) {
-    try { if (ls) ls.setItem(key, value); else mem[key] = value; return true; } catch (e) { return false; }
+    try {
+      if (ls) ls.setItem(key, value); else mem[key] = value;
+      lastSaveOk = true;
+      return true;
+    } catch (e) {
+      lastSaveOk = false;
+      return false;
+    }
   }
   function stashCorruptRaw(key, raw) {
     try {
@@ -284,10 +293,13 @@
     var e = getReadEntry(b, c);
     return e ? (e.last || 0) : 0;
   }
+  // v1.7.7: 저장 실패(저장 공간 초과 등) 시 메모리 속 읽음 지도를 저장 전 상태로 되돌린다 — 화면과 저장소가 어깞나지 않게
+  function snapshotReadMapState() { return JSON.parse(JSON.stringify(loadReadMap())); }
   function incrementRead(b, c, year, now) {
     var key = cleanReadKey(b + ':' + c);
     if (!key) return 0;
     var m = loadReadMap();
+    var snap = snapshotReadMapState();
     var base = (now instanceof Date) ? new Date(now.getTime()) : new Date(now != null ? (tsToMs(now) || Date.now()) : Date.now());
     if (isNaN(base.getTime())) base = new Date();
     var y = String(year != null && isFinite(parseInt(year, 10)) ? parseInt(year, 10) : base.getFullYear());
@@ -299,7 +311,7 @@
     var dk = localDateKey(base);
     if (dk) e.days[dk] = (e.days[dk] || 0) + 1;   // v1.5.9: 오늘(로컬 YYYY-MM-DD) 읽은 횟수 +1
     m[key] = e;
-    saveReadMap();
+    if (!saveReadMap()) { readMap = snap; return 0; }   // v1.7.7: 저장 실패 → 되돌림 (lastSaveOk()=false)
     return e.count;
   }
   function decrementRead(b, c, year, now) {
@@ -308,6 +320,7 @@
     var m = loadReadMap();
     var e = m[key];
     if (!e || e.count <= 0) return 0;
+    var snap = snapshotReadMapState();
     var y = (year != null && isFinite(parseInt(year, 10))) ? String(parseInt(year, 10)) : null;
     if (!y || !(e.years[y] > 0)) {
       // 지정한 해(없으면 가장 최근 연도)에서 1회 차감
@@ -332,7 +345,7 @@
     }
     if (e.count <= 0) {
       delete m[key];
-      saveReadMap();
+      if (!saveReadMap()) { readMap = snap; return e.count + 1; }   // v1.7.7: 저장 실패 → 되돌림
       return 0;
     }
     // years 합이 count 와 어긋나지 않게 보정
@@ -353,7 +366,7 @@
       }
     }
     m[key] = e;
-    saveReadMap();
+    if (!saveReadMap()) { readMap = snap; return e.count + 1; }   // v1.7.7: 저장 실패 → 되돌림
     return e.count;
   }
   function toggleRead(b, c, year, now) {
@@ -864,6 +877,7 @@
     load: load,
     save: save,
     remove: remove,
+    lastSaveOk: function () { return lastSaveOk; },   // v1.7.7: 마지막 저장(rawSet) 성공 여부
     // 읽음 횟수 · 연도별 기록 · 몇 독 통계 (v1.4.0)
     CANON_CHAPTERS: CANON_CHAPTERS,
     TOTAL_CHAPTERS: TOTAL_CHAPTERS,
