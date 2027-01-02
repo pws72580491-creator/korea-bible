@@ -1,4 +1,4 @@
-/* 신구약 성경읽기 v1.8.1 — app.js (UI 컨트롤러) */
+/* 신구약 성경읽기 v1.8.2 — app.js (UI 컨트롤러) */
 (function () {
   'use strict';
 
@@ -9,7 +9,7 @@
   var RJ = window.BRJPlan;           // v1.6.0: 리딩지져스 45주 성경통독표 (주 6일 · 일요일 휴식)
   var TTS = window.BTTS;
 
-  var APP_VERSION = '1.8.1';
+  var APP_VERSION = '1.8.2';
   var FS_STEPS = [15, 16, 17, 18, 19, 21, 23, 26, 30];   // 글자 크기 9단계
   var LH_STEPS = [1.5, 1.7, 1.9, 2.1, 2.3];               // 줄간격 5단계
   var THEME_COLORS = { light: '#fbfaf6', sepia: '#f4ecd8', sage: '#eef2ec', dark: '#12151b', espresso: '#1e1a16' };
@@ -1063,7 +1063,15 @@
     var prev = marksMap[k];   // v1.7.8: 저장 실패에 대비해 변경 전 표시를 복사해 둔다
     var m = prev ? Object.assign({}, prev) : {};
     if (value) m[field] = value; else delete m[field];
-    if (Object.keys(m).length === 0) delete marksMap[k];
+    // v1.8.2: 메모를 기록·수정한 시각(noteAt)은 note 필드가 바뀔 때만 갱신한다.
+    //   북마크(bm)·형광펜(hl)만 바꿀 때는 기존 noteAt 을 절대 덮어쓰지 않는다.
+    if (field === 'note') {
+      if (value) m.noteAt = Date.now();
+      else delete m.noteAt;
+    }
+    // v1.8.2: 남는 표시(북마크·형광펜·메모)가 없으면 항목을 통째로 지운다 — 메모만 있던 절의 메모를 지웠을 때 t 만 남는 빈 항목 방지
+    var hasMark = !!m.bm || !!m.hl || (typeof m.note === 'string' && m.note.length > 0);
+    if (!hasMark) delete marksMap[k];
     else { m.t = Date.now(); marksMap[k] = m; }
     var saved = saveMarks();   // v1.7.7: 실패하면 saveMarks → saveOk 가 안내한다
     if (!saved) { if (prev) marksMap[k] = prev; else delete marksMap[k]; }   // v1.7.8: 저장 실패 — 화면을 실제 저장 상태로 되돌린다
@@ -3158,6 +3166,15 @@
     return '';
   }
 
+  // v1.8.2: 메모 기록일 표시 — 기기 로컬 시간 YYYY.MM.DD. 유효한 양수 시각이 없으면 빈 문자열(1970.01.01 금지)
+  function formatMarkDate(ts) {
+    var n = Number(ts);
+    if (!(n > 0 && isFinite(n))) return '';
+    var d = new Date(n);
+    if (isNaN(d.getTime())) return '';
+    return d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate());
+  }
+
   function renderMarks() {
     updateMarkCounts();
     var tabs = $('marks-tabs').querySelectorAll('button');
@@ -3193,6 +3210,12 @@
       main.type = 'button';
       var ref = el('div', 'mark-ref', shortRef(en.b, en.c, en.v));
       if (en.m.hl) { var dot = el('span', 'mark-dot ' + en.m.hl); ref.appendChild(dot); }
+      // v1.8.2: 보관함 > 메모 탭 — 메모를 기록한 날짜(YYYY.MM.DD). noteAt 이 없는 예전 메모는 m.t 로 대체
+      if (marksTab === 'note' && en.m.note) {
+        var noteTs = en.m.noteAt || en.m.t;
+        var noteDate = formatMarkDate(noteTs);
+        if (noteDate) ref.appendChild(el('span', 'mark-date', noteDate));
+      }
       main.appendChild(ref);
       main.appendChild(el('div', 'mark-text', verseTextFor(en.b, en.c, en.v)));
       if (en.m.note) main.appendChild(el('div', 'mark-note', en.m.note));
@@ -4115,12 +4138,19 @@
         if (m.bm) clean.bm = true;
         if (m.hl && HL_COLORS.indexOf(m.hl) >= 0) clean.hl = m.hl;
         if (typeof m.note === 'string' && m.note.trim()) clean.note = m.note.slice(0, 5000);
+        // v1.8.2: 메모 기록일(noteAt) 보존 — 유효한 양수 숫자만, 없으면 m.t 로 대체 (예전 백업 호환)
+        if (clean.note) {
+          var na = Number(m.noteAt);
+          if (isFinite(na) && na > 0) clean.noteAt = Math.floor(na);
+          else { var mt = Number(m.t); if (isFinite(mt) && mt > 0) clean.noteAt = Math.floor(mt); }
+        }
         if (Object.keys(clean).length) {
           // 기존 표시를 필드 단위로 유지하며 백업 값으로 덮어쓴다
           var merged = {};
           var ex = marksMap[k];
           if (ex && typeof ex === 'object') merged = Object.assign({}, ex);
           Object.keys(clean).forEach(function (f) { merged[f] = clean[f]; });
+          if (clean.note && !clean.noteAt) delete merged.noteAt;   // v1.8.2: 시각 없는 새 메모에 예전 noteAt 을 남기지 않는다 (m.t 로 표시)
           merged.t = m.t || Date.now();
           marksMap[k] = merged;
           if (clean.note) restoredNotes.push([b, c, v]);
