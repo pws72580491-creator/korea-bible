@@ -1,5 +1,5 @@
 /* ══════════════════════════════════════════════════════════════════
-   신구약 성경읽기 v1.8.1 — style.css
+   신구약 성경읽기 v1.8.2 — style.css
    라이트 / 세피아 / 세이지 / 다크 / 에스프레소 테마 · 모바일 세로 화면 우선
    ══════════════════════════════════════════════════════════════════ */
 
@@ -508,6 +508,8 @@ html[data-theme="espresso"] .result-text mark { background: #5a421d; color: #ffe
 .mark-main { flex: 1; min-width: 0; border: none; background: transparent; padding: 0; text-align: left; font-family: inherit; color: var(--text); cursor: pointer; }
 .mark-ref { font-size: 12px; font-weight: 800; color: var(--accent); margin-bottom: 3px; display: flex; align-items: center; gap: 6px; }
 .mark-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }
+/* v1.8.2: 보관함 > 메모 탭 카드 상단의 메모 기록일 (YYYY.MM.DD) — 차분한 작은 회색 */
+.mark-date { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6px; white-space: nowrap; flex: 0 0 auto; }
 .mark-dot.yellow { background: #f2cf3a; } .mark-dot.green { background: #63c777; } .mark-dot.blue { background: #6ea8f5; } .mark-dot.pink { background: #f387a4; }
 .mark-text { font-family: var(--font-read); font-size: 14.5px; line-height: 1.6; word-break: keep-all; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .mark-note { margin-top: 7px; font-size: 13px; color: var(--text-2); white-space: pre-wrap; line-height: 1.55; border-left: 3px solid var(--gold); padding-left: 8px; word-break: keep-all; }
